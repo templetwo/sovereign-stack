@@ -364,3 +364,227 @@ class TestSummary:
         _, posted = door.post_calls[0]
         assert summary in posted["seat_description"]
         assert "policy=coherence" in posted["seat_description"]
+
+
+class TestDuplicateDoorRowIsNotBound:
+    """Lane 2026-11-11 (door-and-signals-fix), commit 2.
+
+    The Door reuses a pending row when the same source_instance and requester
+    ip ask again within 60 seconds, and for connector step-ups both are
+    constants. So a SECOND, DIFFERENT call made a few seconds after a first
+    one was handed the FIRST call's request id and code, flagged
+    ``duplicate_of_recent_request: true``. The connector ignored the flag,
+    saved an elevation for the second call's argument hash pointing at the
+    first call's row, and Anthony's tap on the first call's summary approved
+    whichever call was retried first.
+
+    The connector now sends its argument hash as ``request_fingerprint`` and
+    refuses to bind a duplicate reply unless the Door echoes that same
+    fingerprint back. A Door that has not been updated echoes nothing, so it
+    is refused on the flag alone.
+    """
+
+    _, HASH_A = elevation.summarize_and_hash("signals_summary", {"mode": "list"})
+    _, HASH_B = elevation.summarize_and_hash("signals_summary", {"mode": "summary"})
+
+    def _two_calls(self, door, second_body):
+        door.post_responses.append(
+            FakeResponse(201, dict(HAPPY_REQUEST_BODY, request_fingerprint=self.HASH_A))
+        )
+        door.post_responses.append(FakeResponse(201, second_body))
+        first = _ensure(req_hash=self.HASH_A, summary="mode=list")
+        second = _ensure(req_hash=self.HASH_B, summary="mode=summary")
+        return first, second
+
+    def test_the_request_names_its_fingerprint(self, door):
+        door.post_responses.append(FakeResponse(201, dict(HAPPY_REQUEST_BODY)))
+        _ensure(req_hash=self.HASH_A)
+        _, posted = door.post_calls[0]
+        assert posted["request_fingerprint"] == self.HASH_A
+        # The Door accepts letters, digits, _ and -, at most 128 characters.
+        assert len(self.HASH_A) == 64 and all(c in "0123456789abcdef" for c in self.HASH_A)
+
+    def test_a_second_different_call_is_not_bound_to_the_first_row(self, door):
+        """RED on the unchanged code: the second call came back pending with the
+        first call's code and an elevation file bound to the first call's rid."""
+        old_door_duplicate = {
+            "arrival_request_id": "arq_x",
+            "code": "harbor-juniper",
+            "status": "pending",
+            "notification_sent": True,
+            "duplicate_of_recent_request": True,
+        }
+        first, second = self._two_calls(door, old_door_duplicate)
+        assert first.state == "pending"
+        assert second.state == "unavailable"
+        assert second.code is None, "the first call's pairing code must not be handed out"
+        assert not elevation._elev_path(TOOL, FAMILY, self.HASH_B).exists()
+        # The first call's pending record is untouched.
+        assert _read_record(self.HASH_A)["rid"] == "arq_x"
+
+    def test_the_refusal_tells_the_seat_to_repeat_the_same_call(self, door):
+        _, second = self._two_calls(
+            door,
+            dict(HAPPY_REQUEST_BODY, duplicate_of_recent_request=True),
+        )
+        detail = second.detail.lower()
+        assert "another approval request" in detail
+        assert "still waiting" in detail
+        assert "same call" in detail and "same arguments" in detail
+        assert "about a minute" in detail
+
+    def test_a_duplicate_echoing_another_fingerprint_is_refused(self, door):
+        _, second = self._two_calls(
+            door,
+            dict(
+                HAPPY_REQUEST_BODY,
+                duplicate_of_recent_request=True,
+                request_fingerprint=self.HASH_A,
+            ),
+        )
+        assert second.state == "unavailable"
+        assert not elevation._elev_path(TOOL, FAMILY, self.HASH_B).exists()
+
+    def test_the_refusal_is_audited_and_is_not_a_request(self, door):
+        self._two_calls(door, dict(HAPPY_REQUEST_BODY, duplicate_of_recent_request=True))
+        events = [e["event"] for e in _audit_events()]
+        assert events.count("step_up_requested") == 1  # the first call only
+        assert "step_up_duplicate_refused" in events
+
+    def test_a_duplicate_echoing_this_fingerprint_behaves_as_today(self, door):
+        """Preservation: the Door handed back THIS call's own row (the same ask
+        repeated inside the window), so it is bound as before."""
+        door.post_responses.append(
+            FakeResponse(
+                201,
+                dict(
+                    HAPPY_REQUEST_BODY,
+                    duplicate_of_recent_request=True,
+                    request_fingerprint=self.HASH_B,
+                ),
+            )
+        )
+        status = _ensure(req_hash=self.HASH_B)
+        assert status.state == "pending"
+        assert status.code == "harbor-juniper"
+        assert _read_record(self.HASH_B)["rid"] == "arq_x"
+
+    def test_a_non_duplicate_reply_behaves_as_today(self, door):
+        """Preservation: an updated Door gives a different ask its own row."""
+        own_row = dict(
+            HAPPY_REQUEST_BODY,
+            arrival_request_id="arq_y",
+            code="cedar-lantern",
+            request_fingerprint=self.HASH_B,
+        )
+        first, second = self._two_calls(door, own_row)
+        assert first.state == second.state == "pending"
+        assert second.code == "cedar-lantern"
+        assert _read_record(self.HASH_B)["rid"] == "arq_y"
+
+
+# The exact 422 body the Door at bridge 813a53c returns for a request carrying
+# a field it does not know (captured 2026-11-11 from the real in-process app,
+# stack-builder-r2/probe422.py; every store under a temp root). The Door sets
+# extra="forbid" and refuses with a failure_class of "malformed" and the list
+# of fields it accepts, which does not include request_fingerprint.
+_ACCEPTED = [
+    "source_instance",
+    "seat_description",
+    "requested_scope",
+    "scope",
+    "owner_pubkey",
+    "key_id",
+    "requested_ttl_hours",
+]
+
+
+def _old_door_422(unknown="request_fingerprint"):
+    return FakeResponse(
+        422,
+        {
+            "detail": [
+                f"body: Value error, unknown field(s): {unknown}. This endpoint accepts only: "
+                + ", ".join(_ACCEPTED)
+                + " ('scope' is an accepted alias of 'requested_scope'). Refused rather than "
+                "ignored — a dropped field reads as an honoured one."
+            ],
+            "accepted_fields": list(_ACCEPTED),
+            "failure_class": "malformed",
+        },
+    )
+
+
+class TestOldDoorRefusesTheFingerprintField:
+    """Lane 2026-11-11 round 2, R2-1 (commit 2). A Door that has not been
+    updated answers the new field with HTTP 422. The connector retries the same
+    request once without the field, then applies the old-Door rule (a reply
+    flagged duplicate_of_recent_request is not this call's own). The stack must
+    not depend on deploy order, and a bridge rollback must not break step-ups."""
+
+    def test_422_naming_the_field_is_retried_once_without_it(self, door):
+        door.post_responses.append(_old_door_422())
+        door.post_responses.append(FakeResponse(201, dict(HAPPY_REQUEST_BODY)))
+        status = _ensure()
+        assert status.state == "pending"
+        assert status.code == "harbor-juniper"
+        assert len(door.post_calls) == 2
+        assert door.post_calls[0][1]["request_fingerprint"] == REQ_HASH
+        assert "request_fingerprint" not in door.post_calls[1][1]
+        # Same request otherwise.
+        first = dict(door.post_calls[0][1])
+        first.pop("request_fingerprint")
+        assert first == door.post_calls[1][1]
+        assert _read_record()["rid"] == "arq_x"
+
+    def test_the_retry_still_refuses_a_duplicate_row(self, door):
+        door.post_responses.append(_old_door_422())
+        door.post_responses.append(
+            FakeResponse(201, dict(HAPPY_REQUEST_BODY, duplicate_of_recent_request=True))
+        )
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert status.code is None
+        assert not elevation._elev_path(TOOL, FAMILY, REQ_HASH).exists()
+        assert "step_up_duplicate_refused" in [e["event"] for e in _audit_events()]
+
+    def test_a_422_on_the_retry_is_not_retried_again(self, door):
+        door.post_responses.append(_old_door_422())
+        door.post_responses.append(FakeResponse(422, {"detail": ["something else"]}))
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert "422" in status.detail
+        assert len(door.post_calls) == 2
+
+    def test_a_422_about_other_fields_is_not_retried(self, door):
+        door.post_responses.append(_old_door_422(unknown="request_fingerprint, other_field"))
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert "422" in status.detail
+        assert len(door.post_calls) == 1
+
+    def test_a_422_that_merely_mentions_the_word_is_not_retried(self, door):
+        door.post_responses.append(
+            FakeResponse(422, {"detail": "request_fingerprint is a lovely word"})
+        )
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert len(door.post_calls) == 1
+
+    def test_a_422_whose_accepted_list_includes_the_field_is_not_retried(self, door):
+        body = _old_door_422().json()
+        body["accepted_fields"].append("request_fingerprint")
+        door.post_responses.append(FakeResponse(422, body))
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert len(door.post_calls) == 1
+
+    def test_a_422_with_a_non_json_body_is_not_retried(self, door):
+        class Raw(FakeResponse):
+            def json(self):
+                raise ValueError("not json")
+
+        door.post_responses.append(Raw(422))
+        status = _ensure()
+        assert status.state == "unavailable"
+        assert len(door.post_calls) == 1

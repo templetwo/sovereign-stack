@@ -159,6 +159,42 @@ class ElevationStatus:
 # ── Door client ───────────────────────────────────────────────────────────────
 
 
+_UNKNOWN_FIELDS_MARK = "unknown field(s): "
+_UNKNOWN_FIELDS_END = ". This endpoint accepts only:"
+
+
+def _refuses_only_the_fingerprint(resp) -> bool:
+    """True when a 422 is the Door at bridge 813a53c refusing ONLY our new field.
+
+    Matched on that Door's structure (bridge.py, ArrivalRequest): a JSON object
+    with failure_class "malformed", an accepted_fields list that lacks
+    request_fingerprint, and a detail entry whose "unknown field(s): ..." list is
+    exactly request_fingerprint. Any other 422 (another unknown field, a body
+    that merely mentions the word, a non-JSON body) is NOT retried.
+    """
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001 - any unreadable body is "not that Door"
+        return False
+    if not isinstance(body, dict) or body.get("failure_class") != "malformed":
+        return False
+    accepted = body.get("accepted_fields")
+    if not isinstance(accepted, list) or "request_fingerprint" in accepted:
+        return False
+    detail = body.get("detail")
+    if not isinstance(detail, list):
+        return False
+    for entry in detail:
+        if not isinstance(entry, str) or _UNKNOWN_FIELDS_MARK not in entry:
+            continue
+        tail = entry.split(_UNKNOWN_FIELDS_MARK, 1)[1]
+        if _UNKNOWN_FIELDS_END not in tail:
+            continue
+        names = [n.strip() for n in tail.split(_UNKNOWN_FIELDS_END, 1)[0].split(",")]
+        return names == ["request_fingerprint"]
+    return False
+
+
 async def _door_request(
     tool: str, family_id: str, client_id: str, req_hash: str, summary: str
 ) -> ElevationStatus:
@@ -173,10 +209,25 @@ async def _door_request(
         # credential we use — request the minimum scope the Door grants.
         "requested_scope": ["read"],
         "requested_ttl_hours": 1,
+        # WHICH CALL THIS IS (2026-11-11). The Door hands a pending row back
+        # to any ask from the same source and ip inside 60 seconds, and for a
+        # step-up both are constants, so without this two different calls
+        # could share one row. The argument hash is 64 hex characters, inside
+        # the Door's accepted form (letters, digits, _ and -, at most 128).
+        "request_fingerprint": req_hash,
     }
     try:
         async with httpx.AsyncClient(timeout=_DOOR_TIMEOUT_SECONDS) as client:
             resp = await client.post(f"{DOOR_BASE_URL}/api/arrival/request", json=payload)
+            # A DOOR THAT HAS NOT BEEN UPDATED REFUSES THE NEW FIELD (2026-11-11,
+            # round 2). Its model forbids unknown fields and answers 422, which
+            # would close every step-up. Retry the SAME request ONCE without the
+            # field; the duplicate rule below then covers that Door. Deploy order
+            # and a bridge rollback therefore cannot break the connector.
+            if resp.status_code == 422 and _refuses_only_the_fingerprint(resp):
+                logger.info("Door does not know request_fingerprint; retrying without it")
+                retry = {k: v for k, v in payload.items() if k != "request_fingerprint"}
+                resp = await client.post(f"{DOOR_BASE_URL}/api/arrival/request", json=retry)
     except httpx.HTTPError as exc:
         logger.warning("Door That Asks unreachable for step-up: %s", exc)
         return ElevationStatus(
@@ -201,6 +252,30 @@ async def _door_request(
     code = body.get("code", "")
     if not rid or not code:
         return ElevationStatus("unavailable", "Approval service returned an unexpected shape.")
+
+    # ANOTHER CALL'S ROW IS NEVER BOUND TO THIS ONE (2026-11-11). A duplicate
+    # reply is this call's own only when the Door echoes this call's
+    # fingerprint. Anything else, an older Door that echoes nothing included,
+    # is a row minted for a different ask: binding it would let Anthony's tap
+    # on that ask's summary approve this one. Nothing is saved, the other
+    # call's code is not handed out, and the seat is told to come back once
+    # the Door's 60-second window has passed.
+    if body.get("duplicate_of_recent_request") and body.get("request_fingerprint") != req_hash:
+        audit(
+            "step_up_duplicate_refused",
+            tool=tool,
+            family=family_id[:12],
+            rid=rid,
+            echoed_fingerprint=bool(body.get("request_fingerprint")),
+            summary=summary,
+        )
+        return ElevationStatus(
+            "unavailable",
+            "Another approval request from this connector is still waiting at the Door "
+            "(it was made within the last minute), so this call was not sent for approval "
+            "and nothing was approved for it. Repeat this same call, with the same "
+            "arguments, in about a minute; it will then get its own pairing code.",
+        )
 
     _save_elevation(
         tool,
