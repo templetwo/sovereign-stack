@@ -649,24 +649,29 @@ class TestP1ProducerSeparationIsAnActorCheck:
 
 
 class TestP1LedgerToolsNotInTheRemoteBaseTier:
-    """P1 5 — the outside Claude surface does not widen in this release."""
+    """P1 5 — the outside Claude surface did not widen in the 2026-09-06
+    release. It widened by one tool on Anthony's word: multiple-choice gate,
+    2026-11-11 22:20:23 EST, "Fix the two holes, then no-tap". signals_summary
+    is BASE; signal_ack stays held, so it still fails closed to step-up."""
 
-    def test_neither_ledger_tool_is_base_tier(self):
+    def test_signals_summary_is_base_and_signal_ack_stays_step_up(self):
         from claude_bridge.tiers import BASE_TOOLS, DESTRUCTIVE_TOOLS, classify
 
-        for name in ("signals_summary", "signal_ack"):
-            assert name not in BASE_TOOLS
-            assert name not in DESTRUCTIVE_TOOLS
-            assert classify(name) == "step_up", "unclassified must fail closed to step-up"
+        assert "signals_summary" in BASE_TOOLS
+        assert classify("signals_summary") == "base"
+        assert "signal_ack" not in BASE_TOOLS
+        assert "signal_ack" not in DESTRUCTIVE_TOOLS
+        assert classify("signal_ack") == "step_up", "unclassified must fail closed to step-up"
 
     def test_the_hold_is_declared_not_merely_absent(self):
         from claude_bridge.tiers import HELD_UNCLASSIFIED
 
         # descend (THE DESCENT) was held here 2026-10-08 → 2026-10-10 for the
         # same reason, then classified BASE on Anthony's word (2026-10-10), so
-        # it leaves the hold. Still an equality, so an unreviewed addition to
-        # (or removal from) the hold fails here rather than passing.
-        assert frozenset({"signals_summary", "signal_ack"}) == HELD_UNCLASSIFIED
+        # it left the hold. signals_summary left it the same way on
+        # 2026-11-11. Still an equality, so an unreviewed addition to (or
+        # removal from) the hold fails here rather than passing.
+        assert frozenset({"signal_ack"}) == HELD_UNCLASSIFIED
 
 
 class TestP2HonkIdTypeNormalisedOnBothSides:

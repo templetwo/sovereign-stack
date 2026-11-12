@@ -14,10 +14,14 @@ Classification is FAIL-CLOSED three ways:
     classifies it into BASE_TOOLS. New capability never silently lands in
     the remote seat's base tier.
 
-Both sets are maintained to the live native registry (97 tools, v1.14.0) — the
-table was first frozen from the 94-tool registry (v1.11.0, 2026-07-04) and has
-since been kept current as tools were added (record_catch / the_ground, then the
-call-first heartbeat boot tool). The classification is current; only prose lags.
+Both sets are maintained to the live native registry: 53 published tools at
+v1.23.0 (measured 2026-11-11 with list_tools(); 4 destructive, 48 base, 1 held,
+0 unclassified). The sets also still classify the 48 tools retired on
+2026-09-06 (server.RETIRED_TOOLS), on purpose, so un-retiring one is a one-line
+edit. The table was first frozen from the 94-tool registry (v1.11.0,
+2026-07-04) and has since been kept current as tools were added (record_catch /
+the_ground, then the call-first heartbeat boot tool). The classification is
+current; only prose lags.
 When the native registry grows, the new tool trips the unknown→step-up path on
 first remote use, which is the signal to classify it here.
 
@@ -186,6 +190,14 @@ BASE_TOOLS: frozenset[str] = frozenset(
         # from its landing until Anthony classified it BASE on 2026-10-10
         # (20:3x EDT, relayed by HQ). Lifted out of HELD_UNCLASSIFIED below.
         "descend",
+        # The signal ledger's reader (2026-11-11). Held at step-up from the
+        # 2026-09-06 release until Anthony's ruling, multiple-choice gate,
+        # 2026-11-11 22:20:23 EST: "Fix the two holes, then no-tap". The two
+        # holes were the list rows carrying a withheld concern in other fields
+        # (closed in signal_ledger.withhold_protected_concerns) and a step-up
+        # bound to another call's Door row (closed in elevation._door_request).
+        # Lifted out of HELD_UNCLASSIFIED below; signal_ack stays held.
+        "signals_summary",
         # Heartbeat — the call-first boot tool. Read-only liveness + grounding +
         # routing, no side effects, no credentials. It is the SAFE first call on
         # the connector and MUST stay callable untapped, so it is base tier
@@ -228,19 +240,24 @@ def step_up_reason(tool_name: str) -> str | None:
 # gate" from "somebody forgot to classify a new tool", and so a reader of this
 # module finds the decision written down instead of inferring it from absence.
 #
-#   signals_summary / signal_ack — the signal-ledger branch shipped these in
-#   BASE_TOOLS. The cross-substrate review of 2026-09-06 (Astra, Codex seat)
-#   named it as a P1: this module's contract at the top of the file reserves a
-#   new base classification for a human, and the release does not widen the
-#   outside Claude surface. Anthony's trusted-seat surface is the bridge's seat
-#   path, not the remote base tier. Held pending an explicit classification.
+#   signal_ack — STILL HELD. The signal-ledger branch shipped it and
+#   signals_summary in BASE_TOOLS. The cross-substrate review of 2026-09-06
+#   (Astra, Codex seat) named it as a P1: this module's contract at the top of
+#   the file reserves a new base classification for a human, and the release
+#   does not widen the outside Claude surface. Anthony's trusted-seat surface
+#   is the bridge's seat path, not the remote base tier. Both were held then.
+#   Anthony's ruling of 2026-11-11 (multiple-choice gate, 22:20:23 EST, "Fix
+#   the two holes, then no-tap") lifted signals_summary only; signal_ack, which
+#   closes a signal, stays held and steps up.
+#
+#   signals_summary — HELD 2026-09-06 → 2026-11-11, now CLASSIFIED BASE (see
+#   BASE_TOOLS), on the ruling above, after the two holes it names were fixed.
 #
 #   descend — HELD 2026-10-08 → 2026-10-10, now CLASSIFIED BASE (see
 #   BASE_TOOLS). Anthony's word on 2026-10-10: classify it BASE, the same as
 #   the_ground. The hold did its job: the classification is his, recorded.
 HELD_UNCLASSIFIED: frozenset[str] = frozenset(
     {
-        "signals_summary",
         "signal_ack",
     }
 )

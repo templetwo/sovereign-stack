@@ -82,6 +82,26 @@ class TestClassify:
         assert "descend" not in HELD_UNCLASSIFIED
         assert classify("descend") == classify("the_ground") == TIER_BASE
 
+    def test_signals_summary_is_base_and_signal_ack_stays_step_up(self):
+        """Anthony, multiple-choice gate, 2026-11-11 22:20:23 EST: "Fix the
+        two holes, then no-tap". signals_summary becomes BASE once the list's
+        display boundary withholds every field that could carry a withheld
+        concern and the connector stops binding another call's Door row.
+        signal_ack (a close) stays held, so it still steps up.
+
+        Before that ruling both sat in HELD_UNCLASSIFIED and classify()
+        returned step_up for both, so this test is red on the old tiers.
+        """
+        from claude_bridge.tiers import HELD_UNCLASSIFIED
+
+        assert "signals_summary" in BASE_TOOLS
+        assert "signals_summary" not in DESTRUCTIVE_TOOLS
+        assert "signals_summary" not in HELD_UNCLASSIFIED
+        assert classify("signals_summary") == TIER_BASE
+        assert "signal_ack" in HELD_UNCLASSIFIED
+        assert "signal_ack" not in BASE_TOOLS
+        assert classify("signal_ack") == TIER_STEP_UP
+
 
 class TestRegistryDriftGuard:
     def test_frozen_sets_match_live_registry(self):
