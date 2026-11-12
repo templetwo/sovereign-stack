@@ -2894,7 +2894,11 @@ def scan_all(
                 result = fn()
             except Exception as exc:  # noqa: BLE001 — one bad source must not blind the rest
                 counts[name] = 0
-                source_status[name] = f"failed:{exc.__class__.__name__}: {exc}"
+                # CLASS NAME ONLY (2026-11-11, round 2). The message of an OSError
+                # carries the file path, which for halt and decision sources IS
+                # the withheld concern, and this map rides the unauthenticated
+                # /api/heartbeat. The full text is in the diagnostics log below.
+                source_status[name] = f"failed:{exc.__class__.__name__}"
                 _log_diagnostic(r, f"source {name!r} raised during scan_all", exc)
                 continue
             counts[name] = result.opened
@@ -3089,7 +3093,10 @@ def _refresh_worker(
         return None
     except Exception as exc:  # noqa: BLE001 — reported, not raised
         _log_diagnostic(root, "ingestion raised during ensure_scanned's background refresh", exc)
-        return f"{exc.__class__.__name__}: {exc}"
+        # Class name only: heartbeat_field publishes this as
+        # `scan_failed:<this>`, and the message can carry a path (see scan_all).
+        # The full traceback is in the diagnostics log just above.
+        return exc.__class__.__name__
 
 
 def _start_refresh(
@@ -3190,7 +3197,10 @@ def ensure_scanned(
             return None
     except Exception as exc:  # noqa: BLE001 — reported, not raised; see docstring
         _log_diagnostic(root, "ingestion raised during ensure_scanned", exc)
-        return f"{exc.__class__.__name__}: {exc}"
+        # Class name only: heartbeat_field publishes this as
+        # `scan_failed:<this>`, and the message can carry a path (see scan_all).
+        # The full traceback is in the diagnostics log just above.
+        return exc.__class__.__name__
 
 
 # ── escalation (text only; send defaults OFF) ───────────────────────────────
@@ -3243,8 +3253,16 @@ SIGNAL_TOOLS = [
             "source_labels names what a key alone does not: the thread count is "
             "the open threads. "
             "mode='list' returns the SIGNALS THEMSELVES — "
-            "signal_id, source, kind, opened_at, owner, state and the concern "
-            "text — which is what you pass to signal_ack. Optional source "
+            "signal_id, source, kind, opened_at, owner, state, closed_by, "
+            "concern, reason and origin — and signal_id is what you pass to "
+            "signal_ack. The concern text and the closer's reason are shown "
+            "ONLY when a row's provenance was checked and is not protected; "
+            "otherwise each is replaced by a bracketed marker, and so is any "
+            "origin.native_id or origin.path that repeats the withheld "
+            "concern. The queue stays addressable either way. The reply "
+            "carries separate counts of what it is not showing: "
+            "withheld_protected, unprovenanced_concerns, withheld_reasons and "
+            "withheld_origin_fields. Optional source "
             "filter. Ingestion runs before the read, so the counts are current. "
             "An unreadable ledger, an unscanned or stale one, or a source that "
             "could not be measured returns error / null, never a zero. "
@@ -3259,8 +3277,10 @@ SIGNAL_TOOLS = [
                     "enum": ["summary", "list"],
                     "default": "summary",
                     "description": (
-                        "summary = counts. list = the individual open signals, "
-                        "with their ids and concern text."
+                        "summary = counts. list = the individual signals, with "
+                        "their ids. Concern, reason and origin text are shown "
+                        "only where cleared; otherwise a marker stands in and "
+                        "the reply counts what was withheld."
                     ),
                 },
                 "source": {
@@ -3351,6 +3371,14 @@ WITHHELD_CONCERN = "[withheld: protected]"
 # be a claim we cannot make either. The two counts in the envelope keep the
 # two populations distinguishable.
 WITHHELD_UNEVALUATED = "[withheld: provenance not evaluated]"
+# 2026-11-11 (lane door-and-signals-fix). An ``origin.native_id`` or
+# ``origin.path`` that equals or contains a withheld concern is replaced by
+# this. Measured that night: a guardian row's native id IS its issue text, a
+# halt's and a decision's native id is its file name (which is the concern)
+# and its path ends in it, and a proposal's path is the pending-write file
+# name, which carries the tool the concern names. Withholding ``concern`` and
+# leaving those fields was withholding nothing.
+WITHHELD_ORIGIN_FIELD = "[withheld: carries the withheld concern]"
 
 # BOUNDED READ, with the bound named. The index is consulted on every list
 # read, so an unbounded read here is a read-amplification the display boundary
@@ -3442,10 +3470,65 @@ def _row_origin_claim(rec: dict) -> str | None:
     return claim if isinstance(claim, str) and claim.strip() else None
 
 
+def _collapsed(text: str) -> str:
+    """Whitespace collapsed and casefolded: the form two fields are compared in.
+
+    ``concern`` reaches the ledger through ``_text_or_none`` (whitespace
+    collapsed, cut at 400 characters); a native id through ``_native_id_text``
+    (only stripped). A literal comparison of the two misses a double-spaced
+    guardian issue, and a long one whose concern is only a prefix of it, so
+    both sides are brought to one form first. Casefolding can only make the
+    match wider, which is the direction that fails closed.
+    """
+    return " ".join(text.split()).casefold()
+
+
+def _carries(field: Any, concern_form: str) -> bool:
+    return isinstance(field, str) and bool(concern_form) and concern_form in _collapsed(field)
+
+
+def _display_copy(rec: dict, marker: str, counts: dict[str, int]) -> dict:
+    """A NEW row for display with everything that may carry the withheld text
+    replaced. ``rec`` and its ``origin`` dict are never written to.
+
+    - ``concern``: the marker, when it is not null.
+    - ``reason``: the marker, when it is not null. It is free text written by
+      whoever closed the signal and can quote the concern, so it follows the
+      concern's rule, and it does so whether or not the concern was null.
+    - ``origin.native_id`` / ``origin.path``: ``WITHHELD_ORIGIN_FIELD`` when
+      the concern was withheld and the field equals or contains it; otherwise
+      unchanged. ``origin.source`` and ``origin.claim_id`` always pass: the
+      first is a source name, the second is the key this gate judges by.
+    """
+    out = dict(rec)
+    concern = rec.get("concern")
+    if concern is not None:
+        out["concern"] = marker
+    if rec.get("reason") is not None:
+        out["reason"] = marker
+        counts["withheld_reasons"] += 1
+    origin = rec.get("origin")
+    if concern is not None and isinstance(origin, dict):
+        form = _collapsed(concern) if isinstance(concern, str) else ""
+        replaced = {
+            key: WITHHELD_ORIGIN_FIELD
+            for key in ("native_id", "path")
+            if _carries(origin.get(key), form)
+        }
+        if replaced:
+            out["origin"] = {**origin, **replaced}
+            counts["withheld_origin_fields"] += len(replaced)
+    return out
+
+
 def withhold_protected_concerns(
-    rows: list[dict], root: Path | None = None
+    rows: list[dict],
+    root: Path | None = None,
+    *,
+    field_counts: dict | None = None,
 ) -> tuple[list[dict], int, int, str | None]:
-    """(rows, withheld, unprovenanced, error). Never mutates its input rows.
+    """(rows, withheld, unprovenanced, error). Never mutates its input rows,
+    nor any dict inside them.
 
     A CONCERN IS SHOWN ONLY WHEN ITS PROVENANCE WAS EVALUATED AND CAME BACK
     CLEAN. Everything else is withheld: no ``origin.claim_id``, or an index
@@ -3456,45 +3539,70 @@ def withhold_protected_concerns(
     it by putting a designated record's body in a honk that simply omitted the
     claim id. The count was accurate and the body was still on the wire.
 
-    THE QUEUE STAYS ADDRESSABLE. Only ``concern`` is replaced; signal_id,
-    source, kind, opened_at, owner, state, reason, closed_by and origin all
-    survive, so a watch seat can still see that something is waiting and still
-    ack it. What it cannot do is read a body nobody has cleared.
+    A WITHHELD CONCERN IS WITHHELD FROM EVERY FIELD, NOT ONLY ITS OWN
+    (2026-11-11). This function used to replace ``concern`` and pass the rest
+    of the row through, and the same text was still on the wire in
+    ``origin.native_id`` (guardian: the issue itself; halt and decision: the
+    file name) and ``origin.path`` (halt, decision, and a proposal's
+    pending-write file name, which carries its tool). So now, for every row it
+    does not clear:
 
-    The counts remain SEPARATE because the two populations are different
-    facts: ``withheld`` is "the index says this is designated", ``unprovenanced``
-    is "nothing here can say either way".
+    - ``concern`` is the marker (null stays null);
+    - ``reason`` follows the same rule as ``concern``, whether or not the
+      concern was null: shown only when the row's provenance was evaluated
+      and clean, otherwise the same marker (null stays null);
+    - ``origin.native_id`` and ``origin.path`` become ``WITHHELD_ORIGIN_FIELD``
+      when they equal or contain the withheld concern (compared with
+      whitespace collapsed and case folded), and pass unchanged otherwise.
+      ``origin.source`` and ``origin.claim_id`` always pass.
+
+    A row whose provenance is evaluated and clean is returned as it came.
+
+    THE QUEUE STAYS ADDRESSABLE. signal_id, source, kind, opened_at, owner,
+    state and closed_by are never touched, so a watch seat can still see that
+    something is waiting and still ack it: ``signal_ack`` takes the
+    ``signal_id`` and reads everything else from the ledger row, not from this
+    copy. What a seat cannot do is read a body nobody has cleared.
+
+    The counts remain SEPARATE because the populations are different facts:
+    ``withheld`` is "the index says this concern is designated",
+    ``unprovenanced`` is "nothing here can say either way". ``field_counts``,
+    when given, is an out-parameter (the ``nape_mirror`` shape ``ack_signal``
+    uses) filled with two more: ``withheld_reasons`` (rows whose reason was
+    replaced) and ``withheld_origin_fields`` (origin fields replaced, a row
+    can contribute two). They are kept apart from the first two so a reader
+    can see how much it is not being shown, and so neither of the first two
+    changes meaning.
     """
+    counts = {"withheld_reasons": 0, "withheld_origin_fields": 0}
     fold, error = _protected_fold(root)
-    if error:
-        # CANNOT READ THE INDEX -> CANNOT SHOW ANY BODY. Fail closed.
-        return (
-            [
-                dict(r, concern=WITHHELD_CONCERN if r.get("concern") is not None else None)
-                for r in rows
-            ],
-            sum(1 for r in rows if r.get("concern") is not None),
-            0,
-            error,
-        )
     out: list[dict] = []
     withheld = 0
     unprovenanced = 0
     for rec in rows:
+        if error:
+            # CANNOT READ THE INDEX -> CANNOT SHOW ANY BODY. Fail closed.
+            if rec.get("concern") is not None:
+                withheld += 1
+            out.append(_display_copy(rec, WITHHELD_CONCERN, counts))
+            continue
         claim = _row_origin_claim(rec)
         if claim is None:
-            if rec.get("concern") is None:
-                out.append(rec)
-                continue
-            unprovenanced += 1
-            out.append(dict(rec, concern=WITHHELD_UNEVALUATED))
+            if rec.get("concern") is not None:
+                unprovenanced += 1
+            out.append(_display_copy(rec, WITHHELD_UNEVALUATED, counts))
             continue
         if claim in fold:
+            # UNCHANGED FROM BEFORE 2026-11-11: a designated row's concern is
+            # the marker and is counted even when it was null.
             withheld += 1
-            out.append(dict(rec, concern=WITHHELD_CONCERN))
+            out.append(dict(_display_copy(rec, WITHHELD_CONCERN, counts), concern=WITHHELD_CONCERN))
             continue
         out.append(rec)
-    return out, withheld, unprovenanced, None
+    if field_counts is not None:
+        field_counts.clear()
+        field_counts.update(counts)
+    return out, withheld, unprovenanced, error
 
 
 def list_signals(
@@ -3604,8 +3712,9 @@ def handle_signal_tool(
                 )
                 # THE DISPLAY BOUNDARY (review N1). Judged here, at the moment
                 # of showing, against the designation index as it stands NOW.
+                field_counts: dict[str, int] = {}
                 rows, withheld, unprovenanced, protected_error = withhold_protected_concerns(
-                    rows, root
+                    rows, root, field_counts=field_counts
                 )
                 list_error = field.get("error")
                 if protected_error:
@@ -3637,6 +3746,13 @@ def handle_signal_tool(
                         # it cannot be read as "checked and clean".
                         "withheld_protected": withheld,
                         "unprovenanced_concerns": unprovenanced,
+                        # AND WHAT ELSE ON THOSE ROWS IS NOT SHOWN (2026-11-11):
+                        # reasons replaced under the concern's rule, and origin
+                        # fields (native_id, path) that carried a withheld
+                        # concern. Separate from the two above, which keep
+                        # their meaning.
+                        "withheld_reasons": field_counts["withheld_reasons"],
+                        "withheld_origin_fields": field_counts["withheld_origin_fields"],
                         "signals": rows,
                     }
                 )
@@ -3721,8 +3837,9 @@ def handle_signal_tool(
             # keeps the true concern — it is the record — but this response is
             # a display surface like any other, and review N1's exposure is a
             # body reaching a reader, not a body reaching the disk.
+            ack_field_counts: dict[str, int] = {}
             shown, withheld, unprovenanced, protected_error = withhold_protected_concerns(
-                [row], root
+                [row], root, field_counts=ack_field_counts
             )
             # BOTH COUNTS, ALWAYS, ON BOTH SURFACES (R1). Round 3 carried
             # `withheld_protected` here only when it was non-zero and dropped
@@ -3735,6 +3852,11 @@ def handle_signal_tool(
                 "row": shown[0],
                 "withheld_protected": withheld,
                 "unprovenanced_concerns": unprovenanced,
+                # R1's rule extends to the 2026-11-11 counts: this response
+                # returns the reason the caller just wrote, and on a row whose
+                # provenance is not clean that reason comes back withheld too.
+                "withheld_reasons": ack_field_counts["withheld_reasons"],
+                "withheld_origin_fields": ack_field_counts["withheld_origin_fields"],
                 # WHETHER THE CONSOLE'S COPY MOVED TOO (2026-10-21), on every
                 # ack, `not_applicable` included: a field that appears only
                 # when it is interesting is a field a reader learns to read

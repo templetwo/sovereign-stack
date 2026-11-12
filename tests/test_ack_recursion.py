@@ -64,24 +64,21 @@ def _open_honk_count(root: Path) -> int:
     )
 
 
-def _write_seed_honk(root: Path) -> None:
+def _write_seed_honk(root: Path, claim_id: str | None = None) -> None:
     path = root / "nape" / "honks.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "honk_id": SEED_HONK_ID,
-                "session_id": SESSION,
-                "pattern": "declare_before_verify",
-                "level": "sharp",
-                "trigger_tool": "record_insight",
-                "observation": SEED_OBSERVATION,
-                "timestamp": "2026-09-07T17:00:00Z",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    rec = {
+        "honk_id": SEED_HONK_ID,
+        "session_id": SESSION,
+        "pattern": "declare_before_verify",
+        "level": "sharp",
+        "trigger_tool": "record_insight",
+        "observation": SEED_OBSERVATION,
+        "timestamp": "2026-09-07T17:00:00Z",
+    }
+    if claim_id:
+        rec["claim_id"] = claim_id
+    path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
 
 
 def test_acking_error_shaped_honk_never_increases_open_count(tmp_sovereign_root):
@@ -218,7 +215,12 @@ def test_a_long_successful_ack_is_not_observed_after_the_autohook_cap(tmp_sovere
     from sovereign_stack.dispatch_context import reset_caller_seat, set_caller_seat
 
     root = tmp_sovereign_root
-    _write_seed_honk(root)
+    # A CLEAN, EVALUATED PROVENANCE, so the ack response shows the reason
+    # (2026-11-11): the reason now follows the concern's display rule, and on
+    # an unprovenanced row it comes back as a fixed marker. This test grows
+    # the response through the echoed reason, so it needs a row whose reason
+    # is shown. The claim id is not designated, so the row is clean.
+    _write_seed_honk(root, claim_id="c" * 64)
     sl.scan_honks(root)
     sid = sl.signal_id_for("honk", SEED_HONK_ID)
 

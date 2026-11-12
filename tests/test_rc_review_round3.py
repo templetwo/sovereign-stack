@@ -1166,7 +1166,9 @@ class TestN9ScannerFailuresKeepTheirTraceback:
         monkeypatch.setattr(sl, "scan_all", boom)
         field = sl.heartbeat_field(root, scan=True)
         assert field["by_source"] is None
-        assert "fixture scanner diagnosis token" in field["error"]
+        # R2-2: the public error is the class name only; the text is in the log below.
+        assert field["error"] == "scan_failed:RuntimeError"
+        assert "fixture scanner diagnosis token" not in field["error"]
         # THE PUBLIC ERROR STAYS A STRING. `heartbeat_field` must not raise —
         # dashboard_web.build_snapshot calls it with no section guard.
         assert isinstance(field["error"], str)

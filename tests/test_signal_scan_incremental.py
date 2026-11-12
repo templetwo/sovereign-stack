@@ -522,7 +522,9 @@ class TestTheSweepRunsOffTheCallersThread:
         finally:
             sl.scan_all = real
         assert field["by_source"] is None
-        assert "fixture sweep explosion" in field["error"]
+        # R2-2: the public error is the class name only (the text is in the log).
+        assert field["error"] == "scan_failed:RuntimeError"
+        assert "fixture sweep explosion" not in field["error"]
         assert field["ingestion"] == "error"
 
     def test_integrity_is_judged_before_any_worker_is_started(self, tmp_sovereign_root):
