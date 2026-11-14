@@ -9,13 +9,17 @@ Do not enable ntfy from this module; SIGNAL_LEDGER_NTFY defaults off.
 THE FRESHNESS INTERVAL IS 3600 SECONDS, and it is the ingestion cadence of
 this whole subsystem — state it when you describe the design, because a
 reader who does not know it will assume every read sweeps every source.
-``ensure_scanned`` runs a source sweep only when the marker on disk is older
-than ``DEFAULT_MARKER_MAX_AGE_SECONDS`` (override
-``SIGNAL_LEDGER_MARKER_MAX_AGE``), so a burst of reads costs one sweep and a
-15-minute poller does NOT rescan every 15 minutes — under defaults the sweep
-is about hourly, with exact boundary timing set by the read schedule. The
-bound each scan was judged against is written into the marker itself, so a
-reader judges a scan by the contract its own writer declared.
+``ensure_scanned`` runs a source sweep only when the marker on disk has passed
+its RENEWAL POINT, ``MARKER_RENEWAL_FRACTION`` (half) of
+``DEFAULT_MARKER_MAX_AGE_SECONDS`` (override ``SIGNAL_LEDGER_MARKER_MAX_AGE``),
+so a burst of reads costs one sweep and a 15-minute poller does NOT rescan
+every 15 minutes. Readers still judge a certificate by the FULL bound; the
+renewal point exists so a scanning reader replaces the certificate before it
+lapses (2026-11-14: renewing only once stale left every non-scanning reader
+blind for up to one poll interval in every cycle). Under defaults the sweep is
+about every half hour, with exact timing set by the read schedule. The bound
+each scan was judged against is written into the marker itself, so a reader
+judges a scan by the contract its own writer declared.
 
 CONCURRENT READERS DO ONE SCAN, not N. The refresh takes an exclusive flock
 on the marker path and re-checks under it. Lock order is one-directional and
@@ -113,6 +117,16 @@ NTFY_ENV = "SIGNAL_LEDGER_NTFY"
 # so a slower scan cadence can declare itself without a code change.
 MARKER_MAX_AGE_ENV = "SIGNAL_LEDGER_MARKER_MAX_AGE"
 DEFAULT_MARKER_MAX_AGE_SECONDS = 3600
+
+#: RENEW BEFORE THE LAPSE (2026-11-14, HQ review finding 4). A scanning read
+#: refreshes a valid, matching certificate once its age passes this fraction
+#: of the certificate's OWN bound, instead of waiting for it to go stale. The
+#: only clocked scanning reader is the 900 s pulse, and 3600 is exactly four
+#: pulses, so renewing only when stale left the console and the bridge
+#: heartbeat reading a blind field for up to 900 s in every cycle. Readers that
+#: do not scan still judge by the full bound (`_marker_staleness`); this only
+#: decides when a scanning reader may replace a certificate that is still good.
+MARKER_RENEWAL_FRACTION = 0.5
 
 
 def marker_max_age_seconds() -> int:
@@ -957,6 +971,20 @@ def _marker_staleness(marker: dict, now: datetime | None = None) -> str | None:
             f"marker's own {bound}s freshness bound"
         )
     return None
+
+
+def _marker_due_for_renewal(marker: dict, now: datetime | None = None) -> bool:
+    """True once the marker's age passes its renewal point:
+    ``MARKER_RENEWAL_FRACTION`` of its own bound, falling back to
+    ``marker_max_age_seconds()`` exactly as ``_marker_staleness`` does. An
+    unparseable ``scanned_at`` is due (and ``_marker_staleness`` calls it stale
+    besides), so this can never be the reason a bad certificate is kept."""
+    scanned = _parse_dt(marker.get("scanned_at"))
+    if scanned is None:
+        return True
+    bound = marker.get("max_age_seconds") or marker_max_age_seconds()
+    age = (now or datetime.now(timezone.utc)) - scanned
+    return age.total_seconds() >= MARKER_RENEWAL_FRACTION * bound
 
 
 def _write_scan_marker(
@@ -3066,13 +3094,16 @@ def _refresh_decision(root: Path | None, *, now: datetime | None = None) -> tupl
     THE FOUR CASES THE REVIEWED CODE COLLAPSED INTO ONE `else: scan_all`
     (review N2), and they are four different facts:
 
-      * **skip** — a valid marker, inside its freshness bound, whose ledger
-        still matches what it certified. Nothing to do.
+      * **skip** — a valid marker whose ledger still matches what it
+        certified, younger than its RENEWAL POINT (``MARKER_RENEWAL_FRACTION``
+        of its own bound). Nothing to do.
       * **initialize** — no marker at all. Nothing is being overwritten
         because nothing has been claimed; scanning is how this root starts.
-      * **refresh** — a valid marker whose ledger still matches, gone stale.
-        The ordinary path. A refresh here overwrites a marker that agrees
-        with the file, so it destroys no evidence.
+      * **refresh** — a valid marker whose ledger still matches, past its
+        renewal point, stale or not yet (2026-11-14: renewing only once stale
+        left every non-scanning reader blind for up to one poll interval per
+        cycle). The ordinary path. A refresh here overwrites a marker that
+        agrees with the file, so it destroys no evidence.
       * **refuse** — the certified ledger no longer matches the certificate,
         or the certificate itself will not parse. A refresh here is the
         evidence-erasure the reviewer reproduced: heartbeat and summary both
@@ -3091,7 +3122,9 @@ def _refresh_decision(root: Path | None, *, now: datetime | None = None) -> tupl
     integrity_error = _check_marker_integrity(marker, root)
     if integrity_error:
         return "refuse", (f"{integrity_error}; " + damaged_ledger_remedy(root))
-    if _marker_staleness(marker, now) is None:
+    # Integrity was judged above, so a renewal only ever replaces a certificate
+    # that agrees with its ledger. Readers keep judging by the full bound.
+    if not _marker_due_for_renewal(marker, now):
         return "skip", None
     return "refresh", None
 
@@ -3223,9 +3256,10 @@ def ensure_scanned(
 
     IT IS INCREMENTAL BY CONSTRUCTION, not by a flag: ``open_signal`` is
     idempotent on the signal id, so a rescan of unchanged sources appends
-    nothing. The scan is skipped entirely while the existing marker is inside
-    its own freshness bound (3600 s by default — see the module docstring), so
-    a burst of reads costs one sweep, not N.
+    nothing. The scan is skipped entirely while the existing marker is younger
+    than its renewal point (half of its 3600 s default bound — see the module
+    docstring and ``MARKER_RENEWAL_FRACTION``), so a burst of reads costs one
+    sweep, not N, and the certificate is replaced before it lapses.
 
     INTEGRITY IS JUDGED BEFORE ANYTHING IS REWRITTEN (review N2). A damaged
     ledger is REFUSED, not refreshed, and the refusal survives every
@@ -3743,7 +3777,8 @@ def handle_signal_tool(
     try:
         if name == "signals_summary":
             # INGESTION RUNS ON READ (F4). Cheap and idempotent; skipped
-            # entirely while the marker is inside its freshness bound.
+            # entirely while the marker is younger than its renewal point
+            # (MARKER_RENEWAL_FRACTION of its freshness bound).
             field = heartbeat_field(root, scan=True)
             source_filter = arguments.get("source")
             if source_filter and source_filter not in SOURCES:

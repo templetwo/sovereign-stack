@@ -404,8 +404,9 @@ class TestF4TheWatchIsConnected:
         assert sl.signal_id_for("halt", "fresh.md") in sl.load_latest(root)
 
     def test_a_second_read_does_not_rescan(self, tmp_sovereign_root):
-        """Incremental by construction: inside the freshness bound the sweep is
-        skipped entirely, so a burst of reads costs one scan, not N."""
+        """Incremental by construction: before the marker's renewal point (half
+        its freshness bound since 2026-11-14) the sweep is skipped entirely, so
+        a burst of reads costs one scan, not N."""
         root = tmp_sovereign_root
         _guardian_ok(root)
         _a_halt(root)
