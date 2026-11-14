@@ -228,6 +228,22 @@ def signal_id_for(source: str, native_id: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def signal_id_for_native(source: str, native_id: Any) -> str | None:
+    """THE id ``open_signal`` gives a native id: the scalar text of it, then
+    ``signal_id_for``. ``open_signal`` itself computes its id through this, so
+    a reader asking "has this thing a row?" uses the writer's own function
+    rather than a re-derivation. None when the native id is not a scalar."""
+    native = _native_id_text(native_id)
+    return None if native is None else signal_id_for(source, native)
+
+
+def file_native_id(path: Path) -> str:
+    """The native id a file-backed source (halts, metabolize decisions) gives
+    a file. ``_scan_file_source`` opens each file under this, and a reader
+    checking a file on disk against the ledger must use the same function."""
+    return path.name
+
+
 class SourceRead:
     """What a *source* file gave us, and whether it gave us all of it.
 
@@ -484,6 +500,55 @@ def load_state(root: Path | None = None) -> LedgerState:
 def load_latest(root: Path | None = None) -> dict[str, dict]:
     """signal_id -> latest VALID row. Raises LedgerUnreadable on bad syntax."""
     return load_state(root).latest
+
+
+# (path, inode, size, mtime_ns) -> the halt ids that ledger holds. The console
+# polls every 3 s and the ledger changes only when something appends, so the
+# fold is paid once per change rather than once per poll.
+_HALT_IDS_CACHE: dict[str, tuple[tuple[int, int, int], frozenset[str]]] = {}
+_HALT_IDS_LOCK = threading.Lock()
+
+
+def halt_signal_ids(root: Path | None = None) -> frozenset[str] | None:
+    """Every halt signal id with a row in the ledger, open OR closed.
+
+    For the console's halt reading (HQ review round 4, R1): a note on disk is
+    only known to the count once the ledger holds a row for it, under the id
+    the halt scanner gives it (``signal_id_for_native("halt",
+    file_native_id(note))``). None, never an empty set, when the ledger is
+    missing, unreadable or carries corrupt rows: that reading cannot vouch for
+    membership. Cached per (inode, size, mtime_ns); the ledger is append-only,
+    so a grown file is a changed key.
+
+    A SECOND READ OF THE LEDGER, deliberately, not a field on
+    ``heartbeat_field``: that field is a published contract (the snapshot, the
+    bridge heartbeat, ``signals_summary``) and carrying ids in it would widen
+    every one of them. The caller reads this BEFORE the count, so membership
+    can only be older than the count: append-only means a row present here is
+    present in the count's read too, and the pair can never certify a note the
+    count has not seen.
+    """
+    path = ledger_path(root)
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = str(path)
+    stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
+    with _HALT_IDS_LOCK:
+        hit = _HALT_IDS_CACHE.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+    try:
+        state = load_state(root)
+    except Exception:  # noqa: BLE001 - an unreadable ledger vouches for nothing
+        return None
+    if state.corrupt_count:
+        return None
+    ids = frozenset(sid for sid, rec in state.latest.items() if rec.get("source") == "halt")
+    with _HALT_IDS_LOCK:
+        _HALT_IDS_CACHE[key] = (stamp, ids)
+    return ids
 
 
 # ── THE FOLD A SWEEP CARRIES WITH IT, INSTEAD OF REBUILDING PER ROW ────────
@@ -1072,7 +1137,7 @@ def open_signal(
         raise ValueError(f"native_id must be a non-empty scalar, got {type(native_id).__name__}")
     if not isinstance(owner, str) or not owner.strip():
         raise ValueError("owner must be a non-empty string")
-    sid = signal_id_for(source, native)
+    sid = signal_id_for_native(source, native)
     now = _now()
     if _parse_dt(produced_at) is None:
         # Never persist an unparseable produced_at: _validate_row would
@@ -2330,7 +2395,7 @@ def _scan_file_source(
             shards.append(entry)
         if open_signal(
             source=source,
-            native_id=f.name,
+            native_id=file_native_id(f),
             produced_at=_iso_from_mtime(f),
             owner=owner,
             root=root,

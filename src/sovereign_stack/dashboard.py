@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import connectivity, protected
+from . import connectivity, protected, signal_ledger
 from .nape_daemon import is_informational_honk
 from .scribe.redactor import redact as _scribe_redact
 
@@ -1020,7 +1020,15 @@ class DashboardState:
     bridge_stats: BridgeStats
     feed: list[dict]
     listener_stale: bool = False
+    # FILES ON DISK in <root>/daemons/halts, closed or not. Kept meaning exactly
+    # that, because outside readers print it (hq-boot boot_checks.sh).
     halts_count: int = 0
+    # OPEN halts, from the signal ledger (2026-11-14). None when the ledger
+    # reading is missing, partial, stale or errored: never a healthy 0. The
+    # source line says which, and the renderers then fall back to showing
+    # halts_count hot, as they did before this field existed.
+    halts_open: int | None = None
+    halts_open_source: str = "not measured: signal ledger not read"
     decisions_count: int = 0
     # None when the nape store cannot be read: unknown, never a healthy 0 (F6).
     unacked_honks: int | None = 0
@@ -1236,6 +1244,142 @@ def _file_iso(path: Path) -> str | None:
         return None
 
 
+#: Ingestion states whose per-source counts this reader will believe. The
+#: ledger's own precedence (signal_ledger.heartbeat_field) is error,
+#: config_error, partial, refreshing, degraded, ok; the first three null or
+#: distrust the aggregates. ``degraded`` means SOME source was unmeasured, and
+#: halt's own ``source_status`` decides whether that source was one of them.
+_HALT_TRUSTED_INGESTION = frozenset({"ok", "degraded", "refreshing"})
+
+#: HQ review F3 (2026-11-14): the source line when a note on disk is newer than
+#: the ledger reading's scan, so the ledger cannot yet know about it.
+NOTE_NEWER_THAN_SCAN = "not measured: a halt note is newer than the last ledger scan"
+#: HQ review round 4, R1: the source line when a note on disk has no row in
+#: the ledger under the id the halt scanner gives it.
+NOTE_WITHOUT_ROW = "not measured: a halt note on disk has no ledger row yet"
+#: The resolution of a ledger `scanned_at` stamp, in seconds (milliseconds).
+_SCAN_STAMP_RESOLUTION = 0.001
+
+
+def _parse_scanned_at(value: Any) -> float | None:
+    """``scanned_at`` as epoch seconds; None when missing, empty, not a
+    string, unparseable, or without a time zone (an aware time is the only
+    kind that compares honestly with a file's mtime)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.timestamp()
+
+
+def halts_open_reading(
+    signals: Any,
+    newest_note_mtime: float | None = None,
+    note_names: list[str] | None = None,
+    halt_ids: frozenset[str] | None = None,
+) -> tuple[int | None, str]:
+    """Open halts from a ``signal_ledger.heartbeat_field()`` reading.
+
+    Returns ``(count, source)``. The count is an int only when the reading was
+    measured, not partial, not stale, in a trusted ingestion state, with the
+    ``halt`` source itself read ``ok`` and its open count a non-negative int.
+    Anything else is ``(None, "not measured: <why>")``: a ledger that could
+    not answer is never reported as zero open halts.
+
+    HQ review F3 (2026-11-14). The console reads the ledger WITHOUT scanning,
+    so a note written after the last scan is not yet an open signal. The
+    reading therefore also needs a ``scanned_at`` it can parse, and no note on
+    disk newer than it. ``newest_note_mtime`` is the newest note's mtime in
+    epoch seconds, or None when there are no notes; ``collect_state`` passes it
+    in so this function stays pure.
+
+    HQ review round 4, R1: TIME IS NOT ENOUGH. ``scanned_at`` is stamped at
+    the end of a sweep and the halt scanner runs early in it, so a note
+    written mid-sweep, or moved in later with an older mtime (``mv``,
+    ``cp -p``), passes the time check with no ledger row. So membership is
+    checked too: every name in ``note_names`` must have a row in
+    ``halt_ids`` (``signal_ledger.halt_signal_ids``) under the id the halt
+    scanner itself gives it. ``note_names=None`` skips the check (callers
+    that hold no notes); notes with ``halt_ids=None`` are not measured. KNOWN
+    AND NOT HANDLED: a note that was acked and is then rewritten in place
+    under the same name keeps its closed row, because ``open_signal`` never
+    reopens, so it reads as recorded and not open.
+    """
+    if not isinstance(signals, dict):
+        return None, "not measured: no signal ledger reading"
+    if signals.get("measured") is not True:
+        return None, f"not measured: signal ledger blind ({signals.get('error') or 'unknown'})"
+    ingestion = signals.get("ingestion")
+    if ingestion not in _HALT_TRUSTED_INGESTION:
+        return None, f"not measured: signal ledger ingestion {ingestion}"
+    if signals.get("partial"):
+        return None, "not measured: signal ledger scan was partial"
+    error = signals.get("error")
+    if isinstance(error, str) and "scan_stale" in error:
+        return None, "not measured: signal ledger scan is stale"
+    status = signals.get("source_status")
+    if not isinstance(status, dict) or status.get("halt") != "ok":
+        got = status.get("halt") if isinstance(status, dict) else None
+        return None, f"not measured: halt source {got or 'missing'} in the signal ledger"
+    by_source = signals.get("by_source")
+    n = by_source.get("halt") if isinstance(by_source, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        return None, "not measured: no halt count in the signal ledger"
+    scanned = _parse_scanned_at(signals.get("scanned_at"))
+    if scanned is None:
+        return None, "not measured: signal ledger scan time missing or unreadable"
+    # `scanned_at` is truncated to the millisecond (`signal_ledger._now`), so a
+    # note written in the same millisecond as the stamp would otherwise read as
+    # newer than the scan. The membership check below covers that window.
+    if newest_note_mtime is not None and newest_note_mtime > scanned + _SCAN_STAMP_RESOLUTION:
+        return None, NOTE_NEWER_THAN_SCAN
+    if note_names:
+        if halt_ids is None:
+            return None, "not measured: no ledger membership reading for the halt notes"
+        for name in note_names:
+            if signal_ledger.signal_id_for_native("halt", name) not in halt_ids:
+                return None, NOTE_WITHOUT_ROW
+    return n, f"signal ledger, open halt signals, scanned {signals.get('scanned_at') or 'unknown'}"
+
+
+def _newest_mtime(paths: list[Path]) -> float | None:
+    """Newest mtime among ``paths``, None when there are none. A note whose
+    mtime cannot be read counts as newer than any scan (fail closed)."""
+    newest: float | None = None
+    for path in paths:
+        try:
+            m = path.stat().st_mtime
+        except OSError:
+            return float("inf")
+        if newest is None or m > newest:
+            newest = m
+    return newest
+
+
+def _read_signals(root: Path) -> Any:
+    """The TUI's own ledger read, at the TUI's root. heartbeat_field never
+    raises by contract; the guard is belt and braces."""
+    try:
+        return signal_ledger.heartbeat_field(root)
+    except Exception:  # noqa: BLE001 - an unread ledger is "not measured", not a crash
+        return None
+
+
+def _read_halt_ids(root: Path | None) -> frozenset[str] | None:
+    try:
+        return signal_ledger.halt_signal_ids(root)
+    except Exception:  # noqa: BLE001 - unreadable membership is "not measured"
+        return None
+
+
+#: collect_state's default for ``halt_ids``: read the membership here.
+_READ_HERE: Any = object()
+
+
 def collect_state(
     feed: ActivityFeed,
     bridge_stats: BridgeStats | None = None,
@@ -1243,6 +1387,8 @@ def collect_state(
     sovereign_root: Path | None = None,
     connectivity_check: Any | None = None,
     restart_counts: dict[str, int | None] | None = None,
+    signals: Any = None,
+    halt_ids: Any = _READ_HERE,
 ) -> DashboardState:
     """
     Build a one-shot snapshot of the stack state. Pure-data — no
@@ -1259,6 +1405,18 @@ def collect_state(
             Ignored (left as the caller passed it, unfilled) when a custom
             connectivity_check override is supplied, since that override
             doesn't know about the out-param protocol.
+        signals: A ``signal_ledger.heartbeat_field()`` reading the caller has
+            already taken (the web console does, once per poll). When None,
+            this reads the ledger at ``root`` itself (the TUI path).
+        halt_ids: ``signal_ledger.halt_signal_ids()``, read by the caller
+            BEFORE it read ``signals``. THE RULE: membership is never read
+            after the count it vouches for. So when neither is given, both are
+            read here, membership first; when ``signals`` is given and
+            ``halt_ids`` is not, membership is treated as UNREAD (None) and
+            the open count is not measured whenever notes exist, because a
+            read here would come after the caller's count (review round 5,
+            R7). Passing ``halt_ids`` without ``signals`` keeps the order too:
+            the count is then read here, after the caller's membership.
     """
     root = sovereign_root or _sovereign_root()
 
@@ -1276,7 +1434,19 @@ def collect_state(
         for s in summary["endpoints"]
     )
 
-    halts_count = len(_list_paths(root / "daemons" / "halts", "*.md"))
+    halt_notes = _list_paths(root / "daemons" / "halts", "*.md")
+    halts_count = len(halt_notes)
+    # MEMBERSHIP BEFORE COUNT (R1). The ledger is append-only, so ids read
+    # first are a subset of what the count's later read holds. A count the
+    # caller already took cannot be paired with membership read now (R7).
+    if halt_ids is _READ_HERE:
+        halt_ids = _read_halt_ids(root) if signals is None else None
+    halts_open, halts_open_source = halts_open_reading(
+        signals if signals is not None else _read_signals(root),
+        newest_note_mtime=_newest_mtime(halt_notes),
+        note_names=[signal_ledger.file_native_id(p) for p in halt_notes],
+        halt_ids=halt_ids,
+    )
     decisions_count = len(_list_paths(root / "decisions", "metabolize_*.md"))
     # The COUNT is not a capped read. Reporting len() of a limited read as
     # the total is how this counter said "100" while the real backlog was
@@ -1298,6 +1468,8 @@ def collect_state(
         feed=feed.to_list(),
         listener_stale=listener_stale,
         halts_count=halts_count,
+        halts_open=halts_open,
+        halts_open_source=halts_open_source,
         decisions_count=decisions_count,
         unacked_honks=unacked,
         informational_honks_unacked=informational,
@@ -1410,8 +1582,19 @@ def render_state(
         indicators.append(_c("⚠ honks unreadable", _GOLD))
     elif state.unacked_honks:
         indicators.append(_c(f"⚠ {state.unacked_honks} unacked honk(s)", _GOLD))
-    if state.halts_count:
-        indicators.append(_c(f"⛔ {state.halts_count} halt note(s)", _RED))
+    # Open halts are the alarm; notes on file are history (2026-11-14). When the
+    # ledger could not say how many are open, the file count is the alarm, as
+    # it was before, and the line says the open count was not measured.
+    if state.halts_open is None:
+        if state.halts_count:
+            indicators.append(
+                _c(f"⛔ {state.halts_count} halt note(s), open count not measured", _RED)
+            )
+    else:
+        if state.halts_open:
+            indicators.append(_c(f"⛔ {state.halts_open} open halt(s)", _RED))
+        if state.halts_count:
+            indicators.append(_c(f"{state.halts_count} notes on file", _GRAY))
     if state.decisions_count:
         indicators.append(_c(f"📋 {state.decisions_count} metabolize decision(s)", _BLUE))
     if state.listener_stale:

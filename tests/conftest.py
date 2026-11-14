@@ -654,9 +654,21 @@ def _signal_ledger_never_touches_live(
 # A test that stubs `_guardian_probe` / `_http_get_json` with an in-process
 # fake REPLACES the guarded function and keeps exercising the real reader —
 # that is why the guard sits at those two functions and not at the readers.
+@pytest.fixture(scope="session")
+def _suite_guardian_root(tmp_path_factory: pytest.TempPathFactory):
+    return tmp_path_factory.mktemp("guardian-root")
+
+
 @pytest.fixture(autouse=True)
-def _no_live_dashboard_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_live_dashboard_probes(monkeypatch: pytest.MonkeyPatch, _suite_guardian_root) -> None:
     monkeypatch.setenv("SOVEREIGN_DASHBOARD_NO_EXTERNAL_PROBES", "1")
+    # The guardian's expected-listeners list (2026-11-14) is a FILE the real
+    # reader opens at <guardian root>/expected_listeners.json. Several console
+    # tests drive the real read_guardian with a fake probe; without this they
+    # would read the operator's live ~/.guardian, and their result would change
+    # the day HQ writes that file. Tests that need their own root still set
+    # GUARDIAN_ROOT themselves and win.
+    monkeypatch.setenv("GUARDIAN_ROOT", str(_suite_guardian_root))
 
 
 # ── AUTOUSE GUARD (own labelled block) ──────────────────────────────────────

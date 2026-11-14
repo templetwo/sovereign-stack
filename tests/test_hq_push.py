@@ -545,6 +545,41 @@ class TestPushLink:
         link.tick()
         assert len(sent) == 1 and "passed 24 hours open" in sent[0][2]
 
+    def test_over_24h_notice_is_information_only(self, tmp_path):
+        """Anthony removed the clock on 2026-11-04 ("No time window"). The
+        notice used to cite the read-back rule (claim a3859590) as saying
+        "close with the three lines and reopen"; that is no longer the rule,
+        so the line must say information only and must not tell HQ to close
+        and reopen (lane 2026-11-14_console-halts-guardian-24h, fix 3)."""
+        clock = Clock()
+        sess = FakeSession(over_24h=True)
+        link, sent, _ = make_link(tmp_path, session=sess, clock=clock)
+        clock.t += 900
+        link.tick()
+        assert len(sent) == 1
+        text = sent[0][2]
+        line = next(ln for ln in text.splitlines() if "passed 24 hours open" in ln)
+        assert re.fullmatch(
+            r"- This panel session passed 24 hours open at [0-9]{2}:[0-9]{2}\. "
+            r'Information only: Anthony removed the clock on 2026-11-04 \("No time window"\)\. '
+            r"Close when the work or the context calls for it, with the three lines\.",
+            line,
+        ), line
+        assert "reopen" not in text
+        assert "a3859590" not in text
+
+    def test_page_banner_does_not_say_close_and_start_fresh(self):
+        """The HQ panel's 24 h banner is the page copy of the same notice."""
+        html = (Path(hq_push.__file__).parent / "dashboard_web_static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        m = re.search(r'<div class="hq-banner" id="hq-banner" hidden>([^<]*)</div>', html)
+        assert m, "banner element not found"
+        banner = m.group(1)
+        assert "start fresh" not in banner
+        assert "Information only" in banner
+        assert "2026-11-04" in banner
+
     def test_events_arriving_mid_send_are_kept(self, tmp_path):
         clock = Clock()
         holder = {}

@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 from . import connectivity, dashboard, dashboard_readers, hq_panel, hq_push, nape_daemon
-from .signal_ledger import heartbeat_field
+from .signal_ledger import halt_signal_ids, heartbeat_field
 
 # ── Shared activity feed + background watcher ──────────────────────────────
 #
@@ -423,8 +423,13 @@ def build_snapshot() -> dict:
                           A malformed file degrades this key alone; the 18
                           above keep rendering.
 
+    ── Keys 22..23 (2026-11-14) ── halts_open and halts_open_source, appended
+    after hq_panel. `halts_count` (key 3) still counts notes on disk; these
+    carry the open-halt count from the signal ledger, None when the ledger
+    reading cannot vouch for it. 23 keys in all; count the dict.
+
     ── Keys 20..21 (cockpit Phase 2) ── honk_counts and hq_panel. 21 keys in
-    all; count the dict. Phase 3 fills hq_panel.listening (one boolean) from the
+    all (before keys 22..23 above); count the dict. Phase 3 fills hq_panel.listening (one boolean) from the
     push link; the link's detail rides GET /hq/status only. The cockpit integration's timing stamps and comms
     line are deliberately NOT here: this route sends the CORS wildcard and
     has no Host check, so they are served only by the Studio-only
@@ -444,7 +449,16 @@ def build_snapshot() -> dict:
     wildcard, so publishing it here would hand any origin the mint. See
     dashboard_readers.read_arrival_gate."""
     restart_counts: dict[str, int | None] = {}
-    state = dashboard.collect_state(_GLOBAL_FEED, restart_counts=restart_counts)
+    # ONE count read per poll, taken before collect_state so the halt reading
+    # (halts_open, 2026-11-14) and unacked_signals below come from the same fold.
+    # The halt-note membership (review round 4, R1) is read FIRST, from the same
+    # root: on an append-only ledger an earlier read holds a subset of a later
+    # one, so a note with a row in `halt_ids` is in the count's read too.
+    halt_ids = halt_signal_ids()
+    signals = heartbeat_field()
+    state = dashboard.collect_state(
+        _GLOBAL_FEED, restart_counts=restart_counts, signals=signals, halt_ids=halt_ids
+    )
 
     pid_by_name = {
         ep.get("name"): ep.get("pid") for ep in state.connectivity_summary.get("endpoints", [])
@@ -467,7 +481,6 @@ def build_snapshot() -> dict:
             "recent_log_lines": dashboard.recent_log_lines(log_path) if log_path else [],
         }
 
-    signals = heartbeat_field()
     by_source = signals.get("by_source") if isinstance(signals, dict) else None
     ledger_open = by_source.get("honk") if isinstance(by_source, dict) else None
 
@@ -534,6 +547,15 @@ def build_snapshot() -> dict:
         # Exactly the d9b5f64 field set: the activity stamps and the comms
         # line are Studio-only and live on GET /hq/status (review 2026-10-10).
         "hq_panel": _safe_section(_snapshot_hq_panel),
+        # ── Keys 22 and 23 (2026-11-14), appended, never inserted ──
+        # `halts_count` (key 3) keeps meaning notes ON DISK, closed or not;
+        # outside readers print it. `halts_open` is the number that should be
+        # hot: open halt signals in the ledger reading above. None, never 0,
+        # when that reading is blind, partial, stale or errored, and
+        # `halts_open_source` then says why; the page falls back to showing
+        # halts_count hot.
+        "halts_open": state.halts_open,
+        "halts_open_source": state.halts_open_source,
     }
 
 

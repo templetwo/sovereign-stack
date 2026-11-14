@@ -465,8 +465,10 @@ class TestStudioOnlyActivityAndComms:
         host, port = running_server
         _, body, hdr = _raw(host, port, "GET", "/snapshot.json")
         snap = json.loads(body)
-        assert "comms" not in snap and len(snap) == 21
-        assert list(snap)[-2:] == ["honk_counts", "hq_panel"]
+        # 23 since 2026-11-14: halts_open and halts_open_source appended after hq_panel.
+        assert "comms" not in snap and len(snap) == 23
+        assert list(snap)[19:21] == ["honk_counts", "hq_panel"]
+        assert list(snap)[21:] == ["halts_open", "halts_open_source"]
         for f in TIMING_FIELDS:
             assert f not in snap["hq_panel"], f
         text = body.decode()

@@ -91,6 +91,32 @@ class TestGuardianRoot:
 
 
 # ── 2. Status scoring (pure logic) ──────────────────────────────────────────
+#
+# Rebuilt 2026-11-14 (lane console-halts-guardian-24h, fix 2). The old rule
+# counted non-empty lsof LINES (header included) and took 10 points for "more
+# than 15", which this house exceeds on purpose, and the issue string carried
+# the count, so every change of the count filed a new ledger signal. The rules
+# now are: parse the lines, count distinct sockets, and flag only listeners on
+# every interface or on a specific non-loopback address that the expected list
+# (<guardian root>/expected_listeners.json) does not name.
+
+# Real lsof shape: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+LSOF_HEADER = "COMMAND     PID        USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME"
+
+
+def _lsof(cmd: str, pid: int, typ: str, name: str) -> str:
+    return f"{cmd:<9} {pid:>5} tony   11u  {typ} 0xa187e9c036f4c8a7      0t0  TCP {name} (LISTEN)"
+
+
+NO_EXPECTED = {"status": "absent", "every_interface_commands": [], "lan_ports": []}
+
+
+def _expect(every=(), lan=()):
+    return {
+        "status": "found",
+        "every_interface_commands": list(every),
+        "lan_ports": list(lan),
+    }
 
 
 class TestStatusScoring:
@@ -98,49 +124,308 @@ class TestStatusScoring:
         result = gt._evaluate_status(
             listener_lines=["sshd 1234 root 3u IPv4 0t0 TCP 127.0.0.1:22 (LISTEN)"],
             service_present={"ollama": True, "sovereign": True},
+            expected=NO_EXPECTED,
         )
         assert result["health_score"] == 100
         assert result["issues"] == ["No issues detected"]
         assert result["ollama_localhost_only"] is True
         assert result["listeners"] == 1
+        assert result["distinct_ports"] == 1
 
-    def test_ollama_exposed_drops_30_points(self):
+    def test_header_line_is_not_a_listener(self):
+        lines = [LSOF_HEADER, _lsof("Python", 10, "IPv4", "127.0.0.1:8100")]
+        result = gt._evaluate_status(lines, {}, expected=NO_EXPECTED)
+        assert result["listeners"] == 1
+
+    def test_listeners_are_distinct_sockets_and_ports_are_counted_apart(self):
+        lines = [
+            LSOF_HEADER,
+            _lsof("rapportd", 686, "IPv4", "*:49350"),
+            _lsof("rapportd", 686, "IPv6", "*:49350"),
+            _lsof("node", 5, "IPv4", "127.0.0.1:18789"),
+            _lsof("node", 5, "IPv6", "[::1]:18789"),
+            _lsof("Python", 7, "IPv4", "127.0.0.1:3435"),
+        ]
+        result = gt._evaluate_status(lines, {}, expected=_expect(every=["rapportd"]))
+        assert result["listeners"] == 5
+        assert result["distinct_ports"] == 3
+
+    def test_the_same_socket_listed_twice_counts_once(self):
+        line = _lsof("Python", 7, "IPv4", "127.0.0.1:3435")
+        result = gt._evaluate_status([line, line], {}, expected=NO_EXPECTED)
+        assert result["listeners"] == 1
+
+    def test_bind_scopes_are_counted(self):
+        lines = [
+            LSOF_HEADER,
+            _lsof("Python", 1, "IPv4", "127.0.0.1:8100"),
+            _lsof("node", 2, "IPv6", "[::1]:18789"),
+            _lsof("beszel", 3, "IPv4", "192.168.1.191:8090"),
+            _lsof("rapportd", 4, "IPv4", "*:49350"),
+            _lsof("x", 5, "IPv4", "0.0.0.0:9000"),
+            _lsof("y", 6, "IPv6", "[::]:9001"),
+        ]
+        result = gt._evaluate_status(lines, {}, expected=NO_EXPECTED)
+        assert result["bind_scopes"] == {
+            "loopback": 2,
+            "specific_address": 1,
+            "every_interface": 3,
+        }
+
+    def test_many_loopback_listeners_cost_nothing(self):
+        lines = [LSOF_HEADER] + [
+            _lsof(f"proc{i}", 100 + i, "IPv4", f"127.0.0.1:{1000 + i}") for i in range(30)
+        ]
+        result = gt._evaluate_status(lines, {}, expected=NO_EXPECTED)
+        assert result["health_score"] == 100
+        assert result["listeners"] == 30
+        assert result["issues"] == ["No issues detected"]
+
+    def test_every_interface_listener_not_expected_is_one_issue_per_command(self):
+        lines = [
+            LSOF_HEADER,
+            _lsof("rapportd", 686, "IPv4", "*:49350"),
+            _lsof("rapportd", 686, "IPv6", "*:49350"),
+        ]
+        result = gt._evaluate_status(lines, {}, expected=NO_EXPECTED)
+        assert result["issues"] == ["listens on every interface: rapportd"]
+        assert result["health_score"] == 90
+
+    def test_every_interface_issue_carries_no_number(self):
+        """One condition is one ledger signal: an ephemeral port that moves
+        must not change the issue string (the old rule filed ten signals)."""
+        a = gt._evaluate_status([_lsof("rapportd", 1, "IPv4", "*:49350")], {}, expected=NO_EXPECTED)
+        b = gt._evaluate_status([_lsof("rapportd", 1, "IPv4", "*:51022")], {}, expected=NO_EXPECTED)
+        assert a["issues"] == b["issues"]
+        assert not any(ch.isdigit() for ch in a["issues"][0])
+
+    def test_expected_every_interface_command_is_not_an_issue(self):
         result = gt._evaluate_status(
-            listener_lines=[
-                "ollama 1 user 5u IPv4 0t0 TCP 0.0.0.0:11434 (LISTEN)",
+            [_lsof("rapportd", 1, "IPv4", "*:49350")], {}, expected=_expect(every=["rapportd"])
+        )
+        assert result["issues"] == ["No issues detected"]
+        assert result["health_score"] == 100
+
+    def test_lan_port_not_expected_is_one_issue_per_port(self):
+        lines = [
+            _lsof("beszel", 3, "IPv4", "192.168.1.191:8090"),
+            _lsof("Python", 9, "IPv4", "192.168.1.191:8095"),
+        ]
+        result = gt._evaluate_status(lines, {}, expected=_expect(lan=[8095]))
+        assert result["issues"] == ["listens on the house network: port 8090 (beszel)"]
+        assert result["health_score"] == 90
+
+    def test_score_never_goes_below_zero(self):
+        lines = [_lsof("Python", 9, "IPv4", f"192.168.1.191:{4000 + i}") for i in range(12)]
+        lines.append("ollama 1 user 5u IPv4 0t0 TCP 0.0.0.0:11434 (LISTEN)")
+        result = gt._evaluate_status(lines, {}, expected=NO_EXPECTED)
+        assert result["health_score"] == 0
+
+    def test_ollama_exposed_is_one_issue_not_two(self):
+        """One condition is one issue and one ledger signal (HQ review F2).
+        When the Ollama rule (-30) fires, the generic every-interface rule
+        skips the ollama command, so the score is 70, not 60."""
+        result = gt._evaluate_status(
+            ["ollama 1 user 5u IPv4 0t0 TCP 0.0.0.0:11434 (LISTEN)"],
+            {"ollama": True, "sovereign": False},
+            expected=NO_EXPECTED,
+        )
+        assert result["ollama_localhost_only"] is False
+        assert result["issues"] == ["Ollama exposed on all interfaces"]
+        assert result["health_score"] == 70
+
+    def test_ollama_exposed_does_not_hide_another_every_interface_listener(self):
+        result = gt._evaluate_status(
+            [
+                "ollama 1 user 5u IPv4 0t0 TCP *:11434 (LISTEN)",
+                "rapportd 2 user 6u IPv4 0t0 TCP *:49350 (LISTEN)",
             ],
-            service_present={"ollama": True, "sovereign": False},
+            {},
+            expected=NO_EXPECTED,
+        )
+        assert result["issues"] == [
+            "Ollama exposed on all interfaces",
+            "listens on every interface: rapportd",
+        ]
+        assert result["health_score"] == 60
+
+    def test_ollama_on_loopback_and_every_interface_elsewhere_is_the_generic_rule(self):
+        """The skip applies only when the Ollama rule fired."""
+        result = gt._evaluate_status(
+            [
+                "ollama 1 user 5u IPv4 0t0 TCP 127.0.0.1:11434 (LISTEN)",
+                "ollama 1 user 7u IPv4 0t0 TCP *:5000 (LISTEN)",
+            ],
+            {},
+            expected=NO_EXPECTED,
+        )
+        assert result["issues"] == ["listens on every interface: ollama"]
+        assert result["health_score"] == 90
+
+    def test_ollama_exposed_but_expected_costs_only_the_ollama_rule(self):
+        result = gt._evaluate_status(
+            ["ollama 1 user 5u IPv4 0t0 TCP *:11434 (LISTEN)"],
+            {},
+            expected=_expect(every=["ollama"]),
         )
         assert result["health_score"] == 70
-        assert result["ollama_localhost_only"] is False
-        assert any("Ollama exposed" in i for i in result["issues"])
-
-    def test_many_listeners_drops_10_points(self):
-        # 16 lines, all localhost — only the listener-count penalty fires.
-        lines = [f"proc{i} 1 root 5u IPv4 0t0 TCP 127.0.0.1:{1000 + i} (LISTEN)" for i in range(16)]
-        result = gt._evaluate_status(
-            listener_lines=lines,
-            service_present={"ollama": True, "sovereign": True},
-        )
-        assert result["health_score"] == 90
-        assert result["listeners"] == 16
-
-    def test_both_penalties_stack(self):
-        lines = [
-            "ollama 1 user 5u IPv4 0t0 TCP *:11434 (LISTEN)",
-        ] + [f"proc{i} 1 root 5u IPv4 0t0 TCP 127.0.0.1:{1000 + i} (LISTEN)" for i in range(16)]
-        result = gt._evaluate_status(
-            listener_lines=lines,
-            service_present={"ollama": True, "sovereign": True},
-        )
-        assert result["health_score"] == 60  # 100 - 30 - 10
-        assert len(result["issues"]) == 2
+        assert result["issues"] == ["Ollama exposed on all interfaces"]
 
     def test_empty_lines_filtered(self):
         result = gt._evaluate_status(
             listener_lines=["", "  ", "sshd 1 root 3u IPv4 0t0 TCP 127.0.0.1:22 (LISTEN)"],
             service_present={"ollama": False, "sovereign": False},
+            expected=NO_EXPECTED,
         )
+        assert result["listeners"] == 1
+
+    def test_a_line_the_parser_cannot_read_is_named_not_dropped(self):
+        result = gt._evaluate_status(["something lsof never prints"], {}, expected=NO_EXPECTED)
+        assert result["unparsed_lines"] == 1
+        assert "listener lines not understood by the parser" in result["issues"]
+
+    def test_no_expected_list_is_said_in_the_status_and_is_not_an_issue(self):
+        result = gt._evaluate_status(
+            [_lsof("Python", 1, "IPv4", "127.0.0.1:8100")], {}, expected=NO_EXPECTED
+        )
+        assert result["expected_listeners"]["status"] == "absent"
+        assert "no expected list" in result["expected_listeners"]["note"]
+        assert result["issues"] == ["No issues detected"]
+
+    def test_expected_not_supplied_is_strict(self):
+        """A caller that forgets to load the list gets the strict reading
+        (both lists empty), never a pass."""
+        result = gt._evaluate_status([_lsof("rapportd", 1, "IPv4", "*:49350")], {})
+        assert result["issues"] == ["listens on every interface: rapportd"]
+        assert result["expected_listeners"]["status"] == "not_supplied"
+
+
+class TestMeasuredDefects:
+    """The three defects measured on 2026-11-14, called through the OLD
+    two-argument signature so each one fails on an assertion against the
+    unfixed code rather than on a missing name."""
+
+    def test_header_line_was_counted_as_a_listener(self):
+        result = gt._evaluate_status(
+            [LSOF_HEADER, _lsof("Python", 1, "IPv4", "127.0.0.1:8100")], {}
+        )
+        assert result["listeners"] == 1
+
+    def test_loopback_listeners_alone_raise_no_issue(self):
+        lines = [_lsof(f"p{i}", 100 + i, "IPv4", f"127.0.0.1:{1000 + i}") for i in range(19)]
+        result = gt._evaluate_status(lines, {})
+        assert result["health_score"] == 100
+        assert result["issues"] == ["No issues detected"]
+
+    def test_no_issue_string_carries_a_count(self):
+        a = [_lsof(f"p{i}", 100 + i, "IPv4", f"127.0.0.1:{1000 + i}") for i in range(17)]
+        b = a + [_lsof("q", 99, "IPv4", "127.0.0.1:2999")]
+        assert gt._evaluate_status(a, {})["issues"] == gt._evaluate_status(b, {})["issues"]
+
+    def test_sovereign_is_true_when_the_stack_runs(self):
+        async def fake_run_cmd(cmd, timeout=10):
+            if cmd[0].endswith("lsof"):  # absolute since HQ review F1
+                return LSOF_HEADER, "", 0
+            return ("1820" if "sovereign-sse" in " ".join(cmd) else ""), "", 0
+
+        with patch.object(gt, "_run_cmd", side_effect=fake_run_cmd):
+            result = asyncio.run(gt._status_async())
+        assert result["services"]["sovereign"] is True
+
+
+class TestExpectedListenersFile:
+    def test_absent(self, guardian_root):
+        got = gt.load_expected_listeners()
+        assert got["status"] == "absent"
+        assert got["every_interface_commands"] == [] and got["lan_ports"] == []
+        assert not (guardian_root / "expected_listeners.json").exists()
+
+    def test_found(self, guardian_root):
+        (guardian_root / "expected_listeners.json").write_text(
+            json.dumps({"every_interface_commands": ["rapportd"], "lan_ports": [8090, 8095]})
+        )
+        got = gt.load_expected_listeners()
+        assert got["status"] == "found"
+        assert got["every_interface_commands"] == ["rapportd"]
+        assert got["lan_ports"] == [8090, 8095]
+
+    def test_malformed_json_is_both_lists_empty(self, guardian_root):
+        (guardian_root / "expected_listeners.json").write_text("{not json")
+        got = gt.load_expected_listeners()
+        assert got["status"].startswith("unreadable")
+        assert got["every_interface_commands"] == [] and got["lan_ports"] == []
+
+    def test_wrong_shape_is_both_lists_empty(self, guardian_root):
+        (guardian_root / "expected_listeners.json").write_text(
+            json.dumps({"every_interface_commands": "rapportd", "lan_ports": ["x"]})
+        )
+        got = gt.load_expected_listeners()
+        assert got["status"].startswith("malformed")
+        assert got["every_interface_commands"] == [] and got["lan_ports"] == []
+
+    def test_loader_does_not_create_the_root(self, monkeypatch, tmp_path):
+        missing = tmp_path / "no-such-guardian"
+        monkeypatch.setenv("GUARDIAN_ROOT", str(missing))
+        got = gt.load_expected_listeners()
+        assert got["status"] == "absent"
+        assert not missing.exists()
+
+
+class TestServiceProbes:
+    SSE_ARGV = (
+        "/opt/homebrew/Cellar/python@3.12/3.12.12_2/Frameworks/Python.framework/Versions/3.12"
+        "/Resources/Python.app/Contents/MacOS/Python "
+        "/Users/tony_studio/sovereign-stack/venv/bin/sovereign-sse"
+    )
+
+    def _pattern(self, name):
+        probes = dict(gt.SERVICE_PROBES)
+        args = probes[name]
+        assert "-f" in args
+        return args[-1]
+
+    def test_names_are_the_two_keys_the_status_has_always_carried(self):
+        assert [n for n, _ in gt.SERVICE_PROBES] == ["ollama", "sovereign"]
+
+    def test_sovereign_matches_the_stack_as_it_runs(self):
+        import re
+
+        pat = self._pattern("sovereign")
+        assert re.search(pat, self.SSE_ARGV)
+        assert re.search(pat, "/x/venv/bin/python3.12 -m sovereign_stack.sse_server")
+
+    def test_sovereign_does_not_match_its_neighbours(self):
+        import re
+
+        pat = self._pattern("sovereign")
+        for argv in (
+            self.SSE_ARGV.replace("sovereign-sse", "sovereign-dashboard-web") + " --port 3435",
+            "/opt/homebrew/bin/python3 /Users/tony_studio/sovereign-bridge/bridge.py",
+            "/bin/zsh -c ps ax | grep /Users/tony_studio/sovereign-stack/venv/bin/sovereign-sse",
+            "/usr/bin/pgrep -f sovereign-sse",
+        ):
+            assert not re.search(pat, argv), argv
+
+    def test_sovereign_probe_includes_ancestors(self):
+        """The guardian_status tool runs INSIDE the SSE server; pgrep excludes
+        its own ancestors unless -a is given, so without it the Stack could
+        never see itself."""
+        assert "-a" in dict(gt.SERVICE_PROBES)["sovereign"]
+
+    def test_status_async_uses_the_shared_probes(self):
+        seen = []
+
+        async def fake_run_cmd(cmd, timeout=10):
+            seen.append(list(cmd))
+            if cmd[0].endswith("lsof"):  # absolute since HQ review F1
+                return LSOF_HEADER + "\n" + _lsof("Python", 1, "IPv4", "127.0.0.1:3434"), "", 0
+            return ("1820" if "sovereign-sse" in " ".join(cmd) else ""), "", 0
+
+        with patch.object(gt, "_run_cmd", side_effect=fake_run_cmd):
+            result = asyncio.run(gt._status_async())
+        pgreps = [c for c in seen if c[0].endswith("pgrep")]
+        assert [c[1:] for c in pgreps] == [list(a) for _, a in gt.SERVICE_PROBES]
+        assert result["services"] == {"ollama": False, "sovereign": True}
         assert result["listeners"] == 1
 
 
@@ -625,3 +910,55 @@ class TestIsolateAllowlist:
         result = gt.isolate_file(str(victim))
         assert result["ok"] is True
         assert not victim.exists()
+
+
+# ── HQ review round 4, R2 and R3 ─────────────────────────────────────────────
+
+
+class TestBindScopeForms:
+    """R2: wildcard and loopback forms classed by the `ipaddress` module after
+    bracket and zone stripping, so an every-interface listener cannot pass as
+    a specific address on a port listed in `lan_ports`."""
+
+    @pytest.mark.parametrize(
+        "addr",
+        ["*", "", "0.0.0.0", "::", "::0", "0::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"],
+    )
+    def test_unspecified_forms_are_every_interface(self, addr):
+        assert gt._bind_scope(addr) == "every_interface"
+
+    @pytest.mark.parametrize(
+        "addr",
+        ["127.0.0.1", "127.8.9.1", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "localhost"],
+    )
+    def test_loopback_forms_are_loopback(self, addr):
+        assert gt._bind_scope(addr) == "loopback"
+
+    @pytest.mark.parametrize("addr", ["192.168.1.191", "fe80::1", "10.0.0.5", "not-an-address"])
+    def test_everything_else_is_a_specific_address(self, addr):
+        assert gt._bind_scope(addr) == "specific_address"
+
+    def test_bracketed_and_zoned_unspecified_is_every_interface(self):
+        records, unparsed = gt.parse_listeners(
+            ["x 1 u 3u IPv6 0x1 0t0 TCP [::0%lo0]:8090 (LISTEN)"]
+        )
+        assert unparsed == 0
+        assert records[0]["scope"] == "every_interface"
+
+    def test_an_unspecified_form_on_a_listed_lan_port_is_still_flagged(self):
+        result = gt._evaluate_status(
+            ["x 1 u 3u IPv6 0x1 0t0 TCP [0:0:0:0:0:0:0:0]:8090 (LISTEN)"],
+            {},
+            expected=_expect(lan=[8090]),
+        )
+        assert result["issues"] == ["listens on every interface: x"]
+
+
+class TestOllamaCase:
+    def test_ollama_printed_with_a_capital_is_one_issue(self):
+        """R3: the duplicate skip compares the command case-insensitively."""
+        result = gt._evaluate_status(
+            ["Ollama 1 user 5u IPv4 0t0 TCP *:11434 (LISTEN)"], {}, expected=NO_EXPECTED
+        )
+        assert result["issues"] == ["Ollama exposed on all interfaces"]
+        assert result["health_score"] == 70

@@ -1005,15 +1005,27 @@ def _guardian_probe() -> tuple[list[str], dict[str, bool]]:
         check=False,
     )
     services: dict[str, bool] = {}
-    for name in ("ollama", "sovereign"):
+    # Names and match commands come from ONE place, guardian_tools.SERVICE_PROBES,
+    # shared with guardian_tools._status_async (lane 2026-11-14, fix 2). The
+    # `guardian_status` tool that used to call _status_async is retired
+    # (server.RETIRED_TOOLS, refused before dispatch), so this console probe is
+    # the live caller. This used to be its own copy of `pgrep -x sovereign`,
+    # which matched nothing: the Stack runs under Python.
+    for name, args in guardian_tools.SERVICE_PROBES:
         found = subprocess.run(
-            [_resolve_tool("pgrep"), "-x", name],
+            [_resolve_tool("pgrep"), *args],
             capture_output=True,
             text=True,
             timeout=GUARDIAN_TIMEOUT_SECONDS,
             check=False,
         )
         services[name] = bool(found.stdout.strip())
+    # A failed lsof (any exit code, nothing on stdout) needs no special case
+    # here: it is handed on as an empty read, and the scorer's zero-listeners
+    # branch (guardian_tools._evaluate_status) is what makes it NOT MEASURED
+    # (health None, one stable issue) rather than a clean box (HQ review F1).
+    # The exit code alone cannot tell "failed" from "no match": lsof exits 1
+    # for both.
     return (listener.stdout or "").splitlines(), services
 
 
@@ -1042,7 +1054,11 @@ def read_guardian() -> dict | None:
 def _read_guardian_uncached() -> dict | None:
     try:
         listener_lines, services = _guardian_probe()
-        status = guardian_tools._evaluate_status(listener_lines, services)
+        # The expected list is read here, not inside the pure scorer: a read of
+        # <guardian root>/expected_listeners.json that never creates anything.
+        status = guardian_tools._evaluate_status(
+            listener_lines, services, guardian_tools.load_expected_listeners()
+        )
     except Exception:
         _cache_put("guardian", None)
         return None
@@ -1055,7 +1071,12 @@ def _read_guardian_uncached() -> dict | None:
     result = {
         "source": "guardian_tools._evaluate_status",
         "health_score": status.get("health_score"),
+        # Distinct listening sockets (not lsof lines), since 2026-11-14.
         "listeners": status.get("listeners"),
+        "distinct_ports": status.get("distinct_ports"),
+        "bind_scopes": status.get("bind_scopes"),
+        "unparsed_lines": status.get("unparsed_lines"),
+        "expected_listeners": status.get("expected_listeners"),
         "ollama_localhost_only": status.get("ollama_localhost_only"),
         "issues": real_issues,
         "issue_count": len(real_issues),

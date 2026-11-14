@@ -18,6 +18,7 @@
 //                        http_status,http_ok,http_error,log_age_seconds,
 //                        notes[]}] }
 //   halts_count, decisions_count, unacked_honks, listener_stale
+//   (+ halts_open, halts_open_source appended 2026-11-14)
 //   latest           : { insight, open_thread, learning, handoff, decision,
 //                        halt, honk }  (each a small dict or null)
 //   feed             : [{ time, ts, category, message }]   — ts is epoch
@@ -49,8 +50,9 @@
 //       self_model       : {entries[{category, observation, timestamp,
 //                           age_seconds, entry_count}], stale,
 //                           stale_after_days}
-//       guardian         : {health_score, listeners, ollama_localhost_only,
-//                           issues[], issue_count}
+//       guardian         : {health_score, listeners (distinct sockets),
+//                           distinct_ports, bind_scopes, expected_listeners,
+//                           ollama_localhost_only, issues[], issue_count}
 //       open_threads     : {unresolved_count, threads[], files_scanned,
 //                           malformed_skipped}
 //       arrival_gate     : {status('asked'|'quiet'), pending[], pending_count,
@@ -552,6 +554,38 @@ function honkSignature(honk) {
   return null;
 }
 
+// ── Halt reading (2026-11-14) ────────────────────────────────────────────
+// `halts_count` is halt NOTES ON DISK, closed or not; `halts_open` is the open
+// halt signals in the signal ledger, null when the ledger reading could not
+// vouch for it (then `halts_open_source` says why). The open number is the hot
+// one and the files are history. When open is not measured, the file count is
+// hot, as it was before this existed: fail closed, never a quiet zero.
+// Pure and top-level: tests/test_dashboard_halts_open.py runs it under node.
+// `src` marks where the tile's number comes from: 'ledger' (the signal ledger's
+// open count) or 'local' (notes counted on disk, the fallback).
+function haltReading(snapshot) {
+  const files = Number(snapshot.halts_count) || 0;
+  const open = snapshot.halts_open;
+  if (typeof open === 'number' && open >= 0) {
+    return {
+      hot: open,
+      label: 'HALTS OPEN',
+      sub: files ? `${files} notes on file` : null,
+      critical: open > 0,
+      text: open === 1 ? 'open halt' : 'open halts',
+      src: 'ledger',
+    };
+  }
+  return {
+    hot: files,
+    label: 'HALT NOTES',
+    sub: 'open count not measured',
+    critical: files > 0,
+    text: (files === 1 ? 'halt note' : 'halt notes') + ' (open count not measured)',
+    src: 'local',
+  };
+}
+
 // ── Incident strip ───────────────────────────────────────────────────────
 function renderIncident(snapshot) {
   if (!snapshot) return;
@@ -567,9 +601,10 @@ function renderIncident(snapshot) {
   let critical = false;
 
   if (down.length) { critical = true; segs.push({ strong: down.join(', '), text: down.length === 1 ? 'down' : 'down' }); }
-  if (snapshot.halts_count > 0) {
+  const halt = haltReading(snapshot);
+  if (halt.critical) {
     critical = true;
-    segs.push({ strong: String(snapshot.halts_count), text: snapshot.halts_count === 1 ? 'halt note' : 'halt notes' });
+    segs.push({ strong: String(halt.hot), text: halt.text });
   }
   const honk = snapshot.latest?.honk || null;
   const honkId = honk && (honk.honk_id || honk.id) || null;
@@ -1317,6 +1352,12 @@ function renderGuardian(snapshot) {
   listeners.append(el('span', 'grd-stat-label', 'LISTENERS'), el('b', 'grd-stat-val is-gold', grd.listeners != null ? String(grd.listeners) : '—'));
   stats.appendChild(listeners);
 
+  // Distinct ports beside distinct sockets (2026-11-14): one port can carry an
+  // IPv4 and an IPv6 socket, so the two numbers differ on purpose.
+  const ports = el('div', 'grd-stat');
+  ports.append(el('span', 'grd-stat-label', 'PORTS'), el('b', 'grd-stat-val is-gold', grd.distinct_ports != null ? String(grd.distinct_ports) : '—'));
+  stats.appendChild(ports);
+
   const issues = el('div', 'grd-stat');
   const issueCount = grd.issue_count != null ? grd.issue_count : (grd.issues || []).length;
   issues.append(
@@ -1331,6 +1372,12 @@ function renderGuardian(snapshot) {
     const row = el('div', 'grd-issue');
     row.append(el('span', 'grd-issue-icon', '⚠'), el('span', null, issue));
     body.appendChild(row);
+  }
+  // Say when the expected-listeners list was not read, so the issues above
+  // read as "nothing is expected yet", not as a judgement on each listener.
+  const exp = grd.expected_listeners || null;
+  if (exp && exp.status !== 'found') {
+    body.appendChild(el('div', 'spi-foot is-missing', exp.note || `expected listeners: ${exp.status}`));
   }
 }
 
@@ -1403,6 +1450,7 @@ function metabolismCells(snapshot) {
   // seat's boot door still reads 182 from the aperture. The durable fix is
   // the glob in aperture.py, which is main's tree and another lane's call.
   const threads = snapshot.open_threads || null;
+  const halt = haltReading(snapshot);
   return [
     { label: 'INSIGHTS ON DISK', value: pick('insights', 'on_disk'), tone: 'insight', src: 'aperture' },
     {
@@ -1413,7 +1461,7 @@ function metabolismCells(snapshot) {
     },
     { label: 'HANDOFFS ARCHIVED', value: pick('handoffs', 'on_disk'), tone: 'service', src: 'aperture' },
     { label: 'DECISIONS FILED', value: snapshot.decisions_count, tone: 'decision', src: 'local' },
-    { label: 'HALT NOTES', value: snapshot.halts_count, tone: 'halt', hotIfPositive: true, src: 'local' },
+    { label: halt.label, value: halt.hot, sub: halt.sub, tone: 'halt', hotIfPositive: true, src: halt.src },
     { label: 'HONKS UNACKED', value: snapshot.unacked_honks, tone: 'honk', hotIfPositive: true, src: 'local' },
   ];
 }
@@ -1446,6 +1494,8 @@ function renderSpiral(snapshot) {
     const hot = cell.hotIfPositive && Number(cell.value) > 0;
     box.appendChild(el('div', 'spi-cell-val' + (hot ? ' is-hot' : ''), cell.value != null ? String(cell.value) : '—'));
     box.appendChild(el('div', 'spi-cell-label', cell.label));
+    // Plain history under the number, e.g. "3 notes on file" (2026-11-14).
+    if (cell.sub) box.appendChild(el('div', 'spi-cell-label', cell.sub));
     grid.appendChild(box);
   }
   body.appendChild(grid);
@@ -1458,13 +1508,13 @@ function renderSpiral(snapshot) {
   if (!surfaces) {
     // Two of the six cells come from the bridge. Say so rather than
     // rendering em-dashes the reader has to interpret.
-    foot.textContent = 'insights/handoffs unavailable — bridge heartbeat not reachable · threads from chronicle · decisions/halts/honks local';
+    foot.textContent = 'insights/handoffs unavailable — bridge heartbeat not reachable · threads from chronicle · decisions/honks local · halts open from the signal ledger, notes on file local';
     foot.classList.add('is-missing');
   } else {
     const domains = surfaces.insights && surfaces.insights.domains;
     foot.textContent = 'insights/handoffs from bridge aperture'
       + (domains != null ? ` · ${domains} domains` : '')
-      + ' · threads from chronicle (recursive) · decisions/halts/honks local';
+      + ' · threads from chronicle (recursive) · decisions/honks local · halts open from the signal ledger, notes on file local';
   }
   body.appendChild(foot);
 }

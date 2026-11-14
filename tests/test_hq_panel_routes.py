@@ -341,7 +341,11 @@ class TestSnapshotKeys:
         host, port = running_server
         _, body, _ = _req(f"http://{host}:{port}/snapshot.json")
         keys = list(json.loads(body).keys())
-        assert keys[-2:] == ["honk_counts", "hq_panel"]
+        # Keys 20 and 21. Two more were appended after them on 2026-11-14
+        # (halts_open, halts_open_source), so they are pinned by position now,
+        # not as the tail.
+        assert keys[19:21] == ["honk_counts", "hq_panel"]
+        assert keys[21:] == ["halts_open", "halts_open_source"]
         assert keys[:19] == FIRST_19_KEYS
 
     def test_honk_counts_are_two_labelled_numbers_never_folded(

@@ -460,8 +460,9 @@ def format_batch(
     o = pending.get("over_24h")
     if o:
         lines.append(
-            f"- This panel session passed 24 hours open at {_hm(float(o['at']))}: the read-back "
-            "rule (claim a3859590) says close with the three lines and reopen."
+            f"- This panel session passed 24 hours open at {_hm(float(o['at']))}. "
+            'Information only: Anthony removed the clock on 2026-11-04 ("No time window"). '
+            "Close when the work or the context calls for it, with the three lines."
         )
     lines.append("If you act on any of this, acknowledge on the Stack as usual.")
     return "\n".join(lines)

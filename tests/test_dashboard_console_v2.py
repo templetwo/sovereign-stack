@@ -89,7 +89,13 @@ INDEX_KEYS = ["open_threads_index"]
 # the HQ panel's status. Appended, never inserted; see tests/test_hq_panel_routes.py.
 PHASE2_KEYS = ["honk_counts", "hq_panel"]
 
-SNAPSHOT_KEYS = LEGACY_KEYS + V2_KEYS + INDEX_KEYS + PHASE2_KEYS
+# Keys 22 and 23 (2026-11-14, lane console-halts-guardian-24h): the open-halt
+# count from the signal ledger and its source line. Appended, never inserted;
+# `halts_count` keeps its place and its meaning (notes on disk). Pinned in
+# tests/test_dashboard_halts_open.py.
+HALTS_KEYS = ["halts_open", "halts_open_source"]
+
+SNAPSHOT_KEYS = LEGACY_KEYS + V2_KEYS + INDEX_KEYS + PHASE2_KEYS + HALTS_KEYS
 
 
 @pytest.fixture(autouse=True)
@@ -1330,7 +1336,10 @@ class TestFrontendCorrections:
         """F9. The foot read "counts from bridge aperture" under six cells
         of which four do not come from the aperture."""
         js = self._app_js()
-        assert "decisions/halts/honks local" in js
+        # 2026-11-14: the halt cell now reads open halts from the signal
+        # ledger, with notes on file as history, so the foot names both.
+        assert "decisions/honks local" in js
+        assert "halts open from the signal ledger, notes on file local" in js
         assert "threads from chronicle" in js
 
     def test_synth_lane_cannot_outnumber_the_server_feed(self):

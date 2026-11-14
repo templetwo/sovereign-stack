@@ -94,7 +94,11 @@ def main(argv: list[str] | None = None) -> int:
                 "duration_seconds": state.bridge_stats.duration_seconds,
                 "comms_unread": state.bridge_stats.comms_unread,
             },
+            # Notes on disk, as before; the open count from the signal ledger
+            # and its source line beside it (None, never 0, when not measured).
             "halts_count": state.halts_count,
+            "halts_open": state.halts_open,
+            "halts_open_source": state.halts_open_source,
             "decisions_count": state.decisions_count,
             "unacked_honks": state.unacked_honks,
             "informational_honks_unacked": state.informational_honks_unacked,
