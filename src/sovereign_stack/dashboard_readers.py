@@ -985,7 +985,7 @@ def _resolve_tool(name: str) -> str:
     return name
 
 
-def _guardian_probe() -> tuple[list[str], dict[str, bool]]:
+def _guardian_probe() -> tuple[list[str], dict[str, bool], int]:
     """Collect guardian's inputs synchronously.
 
     Deliberately NOT ``asyncio.run(guardian_tools._status_async())``: this
@@ -1026,7 +1026,14 @@ def _guardian_probe() -> tuple[list[str], dict[str, bool]]:
     # (health None, one stable issue) rather than a clean box (HQ review F1).
     # The exit code alone cannot tell "failed" from "no match": lsof exits 1
     # for both.
-    return (listener.stdout or "").splitlines(), services
+    #
+    # THE EXIT CODE IS STILL PUBLISHED (guardian lifecycle spec v2, F1). A
+    # non-zero exit WITH partial output reaches the scorer looking exactly
+    # like a complete read, and the signal ledger now closes a guardian
+    # signal on absence. So the reader hands the code on, and the ledger
+    # counts a probe as measured only with code 0 AND the positive control
+    # (the caller's own listener) seen. The scorer itself is unchanged.
+    return (listener.stdout or "").splitlines(), services, listener.returncode
 
 
 def read_guardian() -> dict | None:
@@ -1053,12 +1060,25 @@ def read_guardian() -> dict | None:
 
 def _read_guardian_uncached() -> dict | None:
     try:
-        listener_lines, services = _guardian_probe()
+        probed = _guardian_probe()
+        # A 2-tuple (older stubs) carries no return code, which the signal
+        # ledger reads as an unmeasured probe: it fails toward not closing.
+        if len(probed) == 3:
+            listener_lines, services, returncode = probed
+        else:
+            listener_lines, services = probed
+            returncode = None
         # The expected list is read here, not inside the pure scorer: a read of
         # <guardian root>/expected_listeners.json that never creates anything.
         status = guardian_tools._evaluate_status(
             listener_lines, services, guardian_tools.load_expected_listeners()
         )
+        # THE POSITIVE CONTROL (spec v2, 3.1a): the read reached at least this
+        # process's own listening socket. A process with no listener (the stdio
+        # server) never sees it, and its probes are then unmeasured.
+        records, _ = guardian_tools.parse_listeners(listener_lines)
+        own_pid = os.getpid()
+        control_seen = any(r.get("pid") == own_pid for r in records)
     except Exception:
         _cache_put("guardian", None)
         return None
@@ -1084,6 +1104,9 @@ def _read_guardian_uncached() -> dict | None:
         "timestamp": status.get("timestamp"),
         "age_seconds": 0.0,
         "cache_ttl_seconds": GUARDIAN_TTL_SECONDS,
+        # Read by the signal ledger only; the console panel ignores both.
+        "listener_returncode": returncode if isinstance(returncode, int) else None,
+        "listener_control_seen": control_seen,
     }
     _cache_put("guardian", result)
     return result

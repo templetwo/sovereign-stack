@@ -99,7 +99,7 @@ def test_guardian_probe_uses_the_shared_service_probes(monkeypatch):
         return _Result()
 
     monkeypatch.setattr(R.subprocess, "run", _fake_run)
-    _, services = R._guardian_probe()
+    services = R._guardian_probe()[1]
     assert [argv[1:] for argv in seen[1:]] == [list(a) for _, a in gt.SERVICE_PROBES]
     assert list(services) == [n for n, _ in gt.SERVICE_PROBES]
 
