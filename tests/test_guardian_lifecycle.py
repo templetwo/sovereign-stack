@@ -778,3 +778,419 @@ def test_t29_scan_guardian_respects_its_deadline(tmp_sovereign_root):
     assert result.unreached == ["guardian:lifecycle"]
     assert result.observation["streaks"] == prev["streaks"]
     assert len(prev["streaks"]) == 2
+
+
+# ══ FIX PASS (2026-11-15, HQ's decisions on the build review) ═══════════════
+#
+# F1/F2/F3 are the review's findings 1, 3 and 4, red on 72aa313. The M-tests
+# close the review's "code changes no test caught" table: each pins existing
+# behaviour, so it is green on 72aa313, and its red is the named code change.
+
+PORT_PY = "listens on the house network: port 8095 (python)"
+PORT_NODE = "listens on the house network: port 8095 (node, python)"
+
+
+def _sid_v2(text) -> str:
+    return sl.signal_id_for("guardian", sl.guardian_native_id(*gt.issue_key(text)))
+
+
+def _raw_append(root, row) -> None:
+    """Another process's bytes: written straight to the ledger file."""
+    with sl.ledger_path(root).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _cutting_budget(monkeypatch, cut_on_calls) -> None:
+    """``_budget_exceeded`` True exactly on the listed 1-based calls made with a
+    deadline; never True for ``deadline=None``."""
+    calls = {"n": 0}
+
+    def fake(deadline):
+        if deadline is None:
+            return False
+        calls["n"] += 1
+        return calls["n"] in cut_on_calls
+
+    monkeypatch.setattr(sl, "_budget_exceeded", fake)
+
+
+def _no_budget(monkeypatch) -> None:
+    monkeypatch.setattr(sl, "_budget_exceeded", lambda deadline: False)
+
+
+def _scan_direct(root, payload, prev_obs, deadline=None):
+    """One sweep straight through scan_guardian, carrying the block by hand."""
+    return sl.scan_guardian(
+        root, provider=lambda: payload, deadline=deadline, prev_observation=prev_obs
+    )
+
+
+# ── F1: a cut never lets a PRESENT row keep its absence streak ─────────────
+
+
+def test_f1a_cut_walk_present_row_drops_its_absence_streak(tmp_sovereign_root, clock, monkeypatch):
+    """Review A4. Absent (count 1); present, but the walk is cut before the
+    row; absent. Two absences that were not consecutive must not close it."""
+    root = tmp_sovereign_root
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(-600)), None)
+    sid = _sid_v2(RAPPORTD)
+    r = _scan_direct(root, _measured([], clock.set(0)), r.observation)
+    assert r.observation["streaks"][sid]["count"] == 1
+    _cutting_budget(monkeypatch, {1})  # no legacy groups: call 1 is the walk's first row
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(600)), r.observation, deadline=1.0)
+    assert r.unreached == ["guardian:lifecycle"]
+    assert sid not in r.observation["streaks"]
+    _no_budget(monkeypatch)
+    _scan_direct(root, _measured([], clock.set(1200)), r.observation)
+    assert sl.load_latest(root)[sid]["state"] == "open"
+
+
+def test_f1b_cut_walk_cannot_undo_a_persons_ack(tmp_sovereign_root, clock, monkeypatch):
+    """Review A4b. Ack; absent; present but cut; absent; present. The
+    condition never had two consecutive absences, so the ack stands."""
+    root = tmp_sovereign_root
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(-600)), None)
+    sid = _sid_v2(RAPPORTD)
+    clock.set(-300)
+    _ack(root, sid, "acknowledged", "known")
+    r = _scan_direct(root, _measured([], clock.set(0)), r.observation)
+    _cutting_budget(monkeypatch, {1})
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(600)), r.observation, deadline=1.0)
+    assert r.unreached == ["guardian:lifecycle"]
+    _no_budget(monkeypatch)
+    r = _scan_direct(root, _measured([], clock.set(1200)), r.observation)
+    _scan_direct(root, _measured([RAPPORTD], clock.set(1800)), r.observation)
+    assert sl.load_latest(root)[sid]["state"] == "acknowledged"
+    assert not any("absent_after_close_at" in row for row in _ledger_lines(root))
+
+
+def test_f1c_adoption_cut_present_row_drops_its_absence_streak(
+    tmp_sovereign_root, clock, monkeypatch
+):
+    """Review A4c (builder departure 9's half). A cut inside adoption skips the
+    walk; a row the probe shows present still loses its absence streak."""
+    root = tmp_sovereign_root
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(-600)), None)
+    sid = _sid_v2(RAPPORTD)
+    r = _scan_direct(root, _measured([], clock.set(0)), r.observation)
+    _raw_append(root, _legacy_row(PORT_PY, _ledger_form(T0 - timedelta(hours=1))))
+    _cutting_budget(monkeypatch, {1})  # call 1 is the first adoption group
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(600)), r.observation, deadline=1.0)
+    assert r.unreached == ["guardian:lifecycle"]
+    assert sid not in r.observation["streaks"]
+    _no_budget(monkeypatch)
+    _scan_direct(root, _measured([], clock.set(1200)), r.observation)
+    assert sl.load_latest(root)[sid]["state"] == "open"
+
+
+# ── F2: a legacy row with no recoverable text is outside rule 1 ────────────
+
+
+def _textless_row(concern):
+    row = _legacy_row(RAPPORTD, _ledger_form(T0 - timedelta(hours=2)))
+    row.pop("origin")
+    row["concern"] = concern
+    return row
+
+
+# A blank concern is no more recoverable than a missing one.
+TEXTLESS = [None, "", "   "]
+
+
+@pytest.mark.parametrize("concern", TEXTLESS)
+def test_f2a_textless_row_is_not_closed_while_present(tmp_sovereign_root, clock, concern):
+    """Review A11. Its id is a text id; the present set holds v2 ids, so the
+    sweep could only ever read it as absent."""
+    root = tmp_sovereign_root
+    row = _textless_row(concern)
+    _raw_append(root, row)
+    for offset in (0, 600, 1200):
+        _scan(root, _measured([RAPPORTD], clock.set(offset)))
+    got = sl.load_latest(root)[row["signal_id"]]
+    assert got["state"] == "open", got.get("reason")
+
+
+@pytest.mark.parametrize("concern", TEXTLESS)
+def test_f2b_textless_row_is_not_closed_while_absent(tmp_sovereign_root, clock, concern):
+    """The other half: the sweep never closes it, on any evidence."""
+    root = tmp_sovereign_root
+    row = _textless_row(concern)
+    _raw_append(root, row)
+    for offset in (0, 600, 1200):
+        _scan(root, _measured([], clock.set(offset)))
+    assert sl.load_latest(root)[row["signal_id"]]["state"] == "open"
+
+
+# ── F3: adoption never copies a close the sweep made ───────────────────────
+
+
+@pytest.mark.parametrize("closer", ["guardian-sweep", "watch-2/3"])
+def test_f3a_group_newest_event_a_sweep_close_is_skipped(tmp_sovereign_root, clock, closer):
+    """Review A8. L1 open; L2 closed as renamed by the sweep, newest. S is
+    missing and the condition is absent: S starts open from L1. "Made by the
+    sweep" is every source-derived closer, the walk's own test of "not a
+    person"."""
+    root = tmp_sovereign_root
+    l1 = _legacy_row(PORT_PY, _ledger_form(T0 - timedelta(hours=9)))
+    l2_open = _legacy_row(PORT_NODE, _ledger_form(T0 - timedelta(hours=8)))
+    l2 = dict(
+        l2_open,
+        state="acted",
+        reason="renamed: now tracked as deadbeef",
+        closed_by=closer,
+        closed_at=_ledger_form(T0 - timedelta(hours=1)),
+        updated_at=_ledger_form(T0 - timedelta(hours=1)),
+    )
+    for row in (l1, l2_open, l2):
+        _raw_append(root, row)
+    _scan(root, _measured([], clock.set(0)))
+    s = sl.load_latest(root)[_sid_v2(PORT_PY)]
+    assert s["state"] == "open", (s["state"], s.get("closed_by"), s.get("reason"))
+    assert s["produced_at"] == l1["produced_at"]
+    assert s["adopted_from"] == sorted([l1["signal_id"], l2["signal_id"]])
+
+
+def test_f3b_group_of_only_sweep_closes_writes_no_stale_row(tmp_sovereign_root, clock):
+    """Nothing in the group is a person's act or an open condition, so there is
+    nothing to copy: no S while absent, and S opens fresh on presence."""
+    root = tmp_sovereign_root
+    for text, hours in ((PORT_PY, 9), (PORT_NODE, 8)):
+        opened = _legacy_row(text, _ledger_form(T0 - timedelta(hours=hours)))
+        _raw_append(root, opened)
+        _raw_append(
+            root,
+            dict(
+                opened,
+                state="acted",
+                reason="renamed: now tracked as deadbeef",
+                closed_by="guardian-sweep",
+                closed_at=_ledger_form(T0 - timedelta(hours=1)),
+                updated_at=_ledger_form(T0 - timedelta(hours=1)),
+            ),
+        )
+    sid = _sid_v2(PORT_PY)
+    _scan(root, _measured([], clock.set(0)))
+    assert sl.load_latest(root).get(sid) is None
+    out = _scan(root, _measured([PORT_PY], clock.set(600)))
+    s = sl.load_latest(root)[sid]
+    assert s["state"] == "open"
+    assert s["reason"] is None
+    assert out["counts"]["guardian"] == 1
+
+
+def test_f3c_untimed_fallback_skips_a_sweep_close():
+    """The no-parseable-time fallback picks only among a person's closes.
+    Unreachable through the ledger (validation requires the times), so the
+    helper is called directly."""
+    person = {
+        "signal_id": "g-aaa",
+        "state": "dismissed",
+        "closed_by": "seat:x",
+        "closed_at": "not a time",
+        "reason": "fine",
+        "produced_at": "not a time",
+    }
+    sweep = dict(
+        person,
+        signal_id="g-zzz",
+        state="acted",
+        closed_by="guardian-sweep",
+        reason="renamed: now tracked as deadbeef",
+    )
+    native = sl.guardian_native_id("house_network", "8095")
+    sid = sl.signal_id_for("guardian", native)
+    row = sl._guardian_adopted_row(sid, native, [person, sweep])
+    assert row["state"] == "dismissed" and row["closed_by"] == "seat:x"
+    assert sl._guardian_adopted_row(sid, native, [sweep]) is None
+
+
+# ── The review's surviving code changes, one test each ─────────────────────
+
+
+def test_m8_a_probe_at_the_ack_instant_is_not_an_absence_after_it(tmp_sovereign_root, clock):
+    """M8 (review A10c). A probe stamped exactly at the ack's closed_at is not
+    after the ack, so it is not counted toward a recurrence."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(-600)))
+    sid = _sid_v2(RAPPORTD)
+    clock.set(0)
+    _ack(root, sid, "acknowledged", "seen")
+    _scan(root, _measured([], T0.isoformat()))
+    _scan(root, _measured([], clock.set(600)))
+    _scan(root, _measured([RAPPORTD], clock.set(1200)))
+    assert sl.load_latest(root)[sid]["state"] == "acknowledged"
+
+
+def test_m9a_a_re_ack_restarts_the_absence_count(tmp_sovereign_root, clock):
+    """M9. Ack; one counted absence; re-ack; one counted absence; present. The
+    count restarts at the newer close, so there is no recurrence."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(-600)))
+    sid = _sid_v2(RAPPORTD)
+    clock.set(-300)
+    _ack(root, sid, "acknowledged", "first look")
+    _scan(root, _measured([], clock.set(0)))
+    clock.set(300)
+    _ack(root, sid, "acknowledged", "looked again")
+    _scan(root, _measured([], clock.set(600)))
+    _scan(root, _measured([RAPPORTD], clock.set(1200)))
+    assert sl.load_latest(root)[sid]["state"] == "acknowledged"
+    assert not any("absent_after_close_at" in row for row in _ledger_lines(root))
+
+
+def test_m9b_an_open_rows_streak_does_not_carry_into_a_persons_close(tmp_sovereign_root, clock):
+    """M9, second shape. One counted absence while open; a person acks; one
+    counted absence after the ack. Not two absences after the close."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(-600)))
+    sid = _sid_v2(RAPPORTD)
+    _scan(root, _measured([], clock.set(0)))
+    clock.set(300)
+    _ack(root, sid, "acknowledged", "seen")
+    _scan(root, _measured([], clock.set(600)))
+    _scan(root, _measured([RAPPORTD], clock.set(1200)))
+    assert sl.load_latest(root)[sid]["state"] == "acknowledged"
+    assert not any("absent_after_close_at" in row for row in _ledger_lines(root))
+
+
+def test_m11_adoption_cut_does_not_open_beside_a_dismissal(tmp_sovereign_root, clock, monkeypatch):
+    """M11 (review A5). Group A is adopted, group B is cut. S for B is not
+    opened fresh by step 5, and the next sweep carries B's dismissal."""
+    root = tmp_sovereign_root
+    a = _legacy_row(RAPPORTD, _ledger_form(T0 - timedelta(hours=5)))
+    b_open = _legacy_row(PORT_PY, _ledger_form(T0 - timedelta(hours=5)))
+    b_closed = dict(
+        b_open,
+        state="dismissed",
+        reason="known",
+        closed_by="seat:x",
+        closed_at=_ledger_form(T0 - timedelta(hours=4)),
+        updated_at=_ledger_form(T0 - timedelta(hours=4)),
+    )
+    for row in (a, b_open, b_closed):
+        _raw_append(root, row)
+    _cutting_budget(monkeypatch, {2})
+    r = _scan_direct(root, _measured([RAPPORTD, PORT_PY], clock.set(0)), None, deadline=1.0)
+    assert r.unreached == ["guardian:lifecycle"]
+    sb = _sid_v2(PORT_PY)
+    assert sl.load_latest(root).get(sb) is None
+    _no_budget(monkeypatch)
+    _scan_direct(root, _measured([RAPPORTD, PORT_PY], clock.set(600)), r.observation)
+    assert sl.load_latest(root)[sb]["state"] == "dismissed"
+
+
+def test_m12_new_row_fields_are_type_checked(tmp_sovereign_root):
+    """M12. The three lifecycle fields are validated when present."""
+    base = _legacy_row(RAPPORTD, "2026-11-10T01:00:00.000Z")
+    assert sl._validate_row(base) is None
+    assert sl._validate_row(dict(base, adopted_from=["g-1"])) is None
+    for bad in (
+        {"adopted_from": "g-1"},
+        {"adopted_from": ["g-1", ""]},
+        {"absent_after_close_at": 5},
+        {"reopened": "yes"},
+        {"reopened": {"prev_state": 1}},
+    ):
+        assert sl._validate_row(dict(base, **bad)) is not None, bad
+
+
+def test_m13_listing_reads_absent_only_with_no_outage_running(tmp_sovereign_root):
+    """M13. A block whose last probe was measured but which counts an outage
+    is not evidence of absence: the listed row reads unknown. The code never
+    writes that pair; the clause is the reader not trusting that."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], datetime.now(timezone.utc).isoformat()))
+    path = sl.scan_marker_path(root)
+    marker = json.loads(path.read_text(encoding="utf-8"))
+    block = marker["guardian_observation"]
+    block.update(present=[], last_probe_class="measured", consecutive_unavailable=0)
+    path.write_text(json.dumps(marker, sort_keys=True) + "\n", encoding="utf-8")
+    [row] = [r for r in sl.list_signals(root, state="open") if r["source"] == "guardian"]
+    assert row["observation"]["state"] == "absent"
+    block["consecutive_unavailable"] = 1
+    path.write_text(json.dumps(marker, sort_keys=True) + "\n", encoding="utf-8")
+    [row] = [r for r in sl.list_signals(root, state="open") if r["source"] == "guardian"]
+    assert row["observation"]["state"] == "unknown"
+
+
+@pytest.mark.parametrize("rc", [False, True])
+def test_m14_a_bool_return_code_is_unmeasured(tmp_sovereign_root, clock, rc):
+    """M14 (review A1b). ``False == 0`` in Python; a bool is not lsof's code."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(-600)))
+    for k in range(3):
+        _scan(root, _measured([], clock.set(600 * k), listener_returncode=rc))
+    assert _by_concern(root, RAPPORTD)["state"] == "open"
+
+
+def test_m22_a_v2_row_that_lost_its_origin_is_outside_the_walk(tmp_sovereign_root, clock):
+    """M22, builder departure 3. A v2 row with no origin but a readable concern
+    looks like a mappable legacy row whose adopted id is itself: outside
+    adoption and outside the walk, so absence never closes it. (No writer
+    drops origin today; this pins the reviewed behaviour.)"""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(-600)))
+    sid = _sid_v2(RAPPORTD)
+    stripped = dict(sl.load_latest(root)[sid], origin=None)
+    _raw_append(root, stripped)
+    for offset in (0, 600, 1200):
+        _scan(root, _measured([], clock.set(offset)))
+    assert sl.load_latest(root)[sid]["state"] == "open"
+
+
+def test_m23_a_cut_counted_probe_still_uses_the_spacing_window(
+    tmp_sovereign_root, clock, monkeypatch
+):
+    """M23. A counted probe whose walk was cut still moves
+    last_counted_probe_at, so a probe 300 s later is not counted."""
+    root = tmp_sovereign_root
+    r = _scan_direct(root, _measured([RAPPORTD], clock.set(-600)), None)
+    sid = _sid_v2(RAPPORTD)
+    r = _scan_direct(root, _measured([], clock.set(0)), r.observation)
+    _cutting_budget(monkeypatch, {1})
+    r = _scan_direct(root, _measured([], clock.set(600)), r.observation, deadline=1.0)
+    assert r.observation["last_counted_probe_at"] == _ledger_form(T0 + timedelta(seconds=600))
+    _no_budget(monkeypatch)
+    r = _scan_direct(root, _measured([], clock.set(900)), r.observation)
+    assert sl.load_latest(root)[sid]["state"] == "open"
+    _scan_direct(root, _measured([], clock.set(1200)), r.observation)
+    assert sl.load_latest(root)[sid]["state"] == "acted"
+
+
+def test_m30_presence_on_an_unmeasured_probe_reopens_a_sweep_close(tmp_sovereign_root):
+    """M30. A sweep close is an inference; presence from any class reopens it."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], _at(-600)))
+    _scan(root, _measured([], _at(0)))
+    _scan(root, _measured([], _at(600)))
+    assert _by_concern(root, RAPPORTD)["state"] == "acted"
+    out = _scan(root, _measured([RAPPORTD], _at(1200), listener_control_seen=False))
+    assert _by_concern(root, RAPPORTD)["state"] == "open"
+    assert out["counts"]["guardian"] == 1
+
+
+def test_m31_a_person_close_reopen_counts_as_an_open(tmp_sovereign_root, clock):
+    """M31. The rule-2 reopen (absence record, then return) is counted."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], clock.set(0)))
+    sid = _sid_v2(RAPPORTD)
+    clock.set(60)
+    _ack(root, sid, "acknowledged", "seen it")
+    _scan(root, _measured([], clock.set(660)))
+    _scan(root, _measured([], clock.set(1260)))
+    out = _scan(root, _measured([RAPPORTD], clock.set(1860)))
+    assert sl.load_latest(root)[sid]["state"] == "open"
+    assert out["counts"]["guardian"] == 1
+
+
+def test_m32_presence_on_an_uncounted_probe_resets_the_streak(tmp_sovereign_root):
+    """M32. Absent (counted); present inside the spacing window (measured, not
+    counted); absent (counted). Not two consecutive absences: stays open."""
+    root = tmp_sovereign_root
+    _scan(root, _measured([RAPPORTD], _at(-600)))
+    _scan(root, _measured([], _at(0)))
+    _scan(root, _measured([RAPPORTD], _at(300)))
+    _scan(root, _measured([], _at(600)))
+    assert _by_concern(root, RAPPORTD)["state"] == "open"
+    _scan(root, _measured([], _at(1200)))
+    assert _by_concern(root, RAPPORTD)["state"] == "acted"

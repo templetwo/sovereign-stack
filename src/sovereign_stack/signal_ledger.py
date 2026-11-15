@@ -2723,6 +2723,13 @@ def _guardian_row_text(rec: dict) -> str | None:
     return concern if isinstance(concern, str) else None
 
 
+def _guardian_row_has_text(rec: dict) -> bool:
+    """False when a legacy row's text is missing or blank: such a row is not
+    "unmappable", it is unknowable, and stays outside the lifecycle."""
+    text = _guardian_row_text(rec)
+    return isinstance(text, str) and bool(text.strip())
+
+
 def _guardian_row_key(rec: dict) -> tuple[str, str] | None:
     """The condition key of a LEGACY row, or None when it is unmappable."""
     from . import guardian_tools
@@ -2793,13 +2800,31 @@ def _guardian_event_time(rec: dict) -> datetime | None:
     return _parse_dt(rec.get("closed_at"))
 
 
-def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict:
+def _guardian_close_is_sweep_made(rec: dict) -> bool:
+    """A close stamped by a closer this module writes from source state (the
+    walk's own test), as opposed to a person's act."""
+    closer = rec.get("closed_by")
+    closer = closer.strip() if isinstance(closer, str) else ""
+    return rec.get("state") != "open" and closer in SOURCE_DERIVED_CLOSERS
+
+
+def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict | None:
     """S for one group of mappable legacy rows, decided by the group's LATEST
     EVENT (spec v2 3.5 step A, HQ decision F3). A tie between an open row's
     produced_at and a close's closed_at starts S open: the reading that closes
-    less."""
-    opens = [r for r in group if r.get("state") == "open"]
-    timed = [(t, r) for r in group if (t := _guardian_event_time(r)) is not None]
+    less.
+
+    Only opens and a person's closes are events here. A close the sweep made
+    is an inference, never something to copy (build review finding 4): copying
+    it would start S closed with no absence evidence, under a reason naming
+    some other id. A group with nothing else in it gives None: there is
+    nothing to adopt, and step 5 opens S fresh if the condition is present.
+    """
+    eligible = [r for r in group if not _guardian_close_is_sweep_made(r)]
+    if not eligible:
+        return None
+    opens = [r for r in eligible if r.get("state") == "open"]
+    timed = [(t, r) for r in eligible if (t := _guardian_event_time(r)) is not None]
     start_open: bool
     closed_pick: dict | None = None
     if timed:
@@ -2814,7 +2839,7 @@ def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict:
         start_open = True
     else:
         start_open = False
-        closed_pick = max(group, key=lambda r: str(r.get("signal_id")))
+        closed_pick = max(eligible, key=lambda r: str(r.get("signal_id")))
     origin = _origin("guardian", native, path=GUARDIAN_ORIGIN_PATH)
     adopted_from = sorted(str(r["signal_id"]) for r in group)
     now = _now()
@@ -2891,9 +2916,12 @@ def _guardian_adopt(root: Path, deadline: float | None) -> tuple[int, set[tuple[
             continue
         if _latest_view(root).get(sid) is None:
             row = _guardian_adopted_row(sid, native, group)
-            appended = _guardian_guarded_append(sid, row, root, expected=None, expect_absent=True)
-            if appended and row["state"] == "open":
-                opened += 1
+            if row is not None:
+                appended = _guardian_guarded_append(
+                    sid, row, root, expected=None, expect_absent=True
+                )
+                if appended and row["state"] == "open":
+                    opened += 1
         for rec in group:
             if rec.get("state") != "open":
                 continue
@@ -3057,12 +3085,18 @@ def scan_guardian(
         ):
             opened += 1
 
-    # 6. THE WALK: v2 rows and unmappable legacy rows, once.
+    # 6. THE WALK: v2 rows and unmappable legacy rows, once. A legacy row with
+    # no recoverable text (no origin, no concern) is outside the walk: its id
+    # is a text id the present set can never hold, so the sweep could only
+    # ever read it as absent (build review finding 3).
     candidates = sorted(
         sid
         for sid, rec in _latest_view(root).items()
         if rec.get("source") == "guardian"
-        and (_guardian_row_is_v2(rec) or _guardian_row_key(rec) is None)
+        and (
+            _guardian_row_is_v2(rec)
+            or (_guardian_row_has_text(rec) and _guardian_row_key(rec) is None)
+        )
     )
     reached: set[str] = set()
     for sid in [] if cut else candidates:
@@ -3154,14 +3188,18 @@ def scan_guardian(
                 streaks[sid] = entry
 
     # 7. THE NEW BLOCK. A streak for a row the walk did not reach is carried
-    # forward unchanged; one for a row that is no longer a candidate is dropped.
+    # forward unchanged, UNLESS this probe shows the row present: presence
+    # drops an absence streak in every branch of rules 1 and 2, so a cut (in
+    # the walk or in adoption) must not let two absences that were not
+    # consecutive meet across it (build review finding 1). A streak for a row
+    # that is no longer a candidate is dropped.
     candidate_set = set(candidates)
     final_streaks: dict[str, dict] = {}
     for sid in candidate_set:
         if sid in reached:
             if sid in streaks:
                 final_streaks[sid] = streaks[sid]
-        elif sid in prior_streaks:
+        elif sid in prior_streaks and sid not in present:
             final_streaks[sid] = prior_streaks[sid]
     if klass != "unavailable":
         obs["last_probe_at"] = _ledger_ts(t_probe)
