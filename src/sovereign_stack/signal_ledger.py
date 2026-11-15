@@ -211,6 +211,16 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _ledger_ts(dt: datetime) -> str:
+    """Any datetime in the ledger's own form, the form ``_now`` writes.
+
+    The guardian scorer stamps ``isoformat()`` (+00:00, microseconds). Both
+    parse, but ``list_signals`` sorts on the raw string, so a time this module
+    WRITES is never in the scorer's form (guardian lifecycle spec v2, F10a).
+    """
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
 def _root(root: Path | None = None) -> Path:
     return Path(root) if root is not None else default_sovereign_root()
 
@@ -240,6 +250,22 @@ def scan_lock_path(root: Path | None = None) -> Path:
 def signal_id_for(source: str, native_id: str) -> str:
     raw = f"{source}:{native_id}".encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+def guardian_native_id(condition: str, resource: str) -> str:
+    """THE structured native id of a guardian condition (spec v2, 3.2).
+
+    ``v2|<condition>|<first GUARDIAN_HASH_HEX hex of sha256(resource)>``. The
+    resource (a command name or a port) is hashed so the id carries no
+    readable resource onto a display surface, including an old display
+    boundary after a rollback. The hash is reversible by enumeration; it keeps
+    the plain resource off the wire, it does not hide the condition. The
+    readable form lives in the row's ``concern``. Every current issue text has
+    spaces and none starts with ``v2|``, so this can never equal a legacy text
+    id. The one place this id is built.
+    """
+    digest = hashlib.sha256(resource.encode("utf-8")).hexdigest()[:GUARDIAN_HASH_HEX]
+    return f"{GUARDIAN_KEY_PREFIX}{condition}|{digest}"
 
 
 def signal_id_for_native(source: str, native_id: Any) -> str | None:
@@ -410,6 +436,25 @@ def _validate_row(rec: Any) -> str | None:
         for key, value in origin.items():
             if not isinstance(key, str) or (value is not None and not isinstance(value, str)):
                 return f"origin[{key!r}] must be a string or null"
+    # THE GUARDIAN LIFECYCLE FIELDS (spec v2, 4.1). Optional for the same
+    # reason origin is, and checked only when present and not None. Old code
+    # does not check unknown fields, so it reads rows that carry them.
+    adopted = rec.get("adopted_from")
+    if adopted is not None and (
+        not isinstance(adopted, list)
+        or any(not isinstance(a, str) or not a.strip() for a in adopted)
+    ):
+        return "adopted_from must be a list of non-empty strings when present"
+    absent_at = rec.get("absent_after_close_at")
+    if absent_at is not None and not isinstance(absent_at, str):
+        return "absent_after_close_at must be a string when present"
+    reopened = rec.get("reopened")
+    if reopened is not None:
+        if not isinstance(reopened, dict):
+            return "reopened must be an object when present"
+        for key, value in reopened.items():
+            if not isinstance(key, str) or (value is not None and not isinstance(value, str)):
+                return f"reopened[{key!r}] must be a string or null"
     if state in CLOSE_STATES:
         reason = rec.get("reason")
         if not isinstance(reason, str) or not reason.strip():
@@ -997,8 +1042,13 @@ def _write_scan_marker(
     unreached: list[str] | None = None,
     budget_seconds: float | None = None,
     scan_seconds: float | None = None,
+    guardian_observation: dict | None = None,
 ) -> dict:
     """ONE WRITER FOR BOTH THE COMPLETE AND THE PARTIAL CERTIFICATE.
+
+    ``guardian_observation`` (spec v2, 4.2) is the guardian lifecycle's
+    working state. ``_validate_marker`` never looks at it, so a malformed
+    block can never make the certificate invalid.
 
     A second writer for partial scans is how `ledger_bytes` / `ledger_rows` /
     `ledger_sha256` come to be computed two ways and disagree — and those three
@@ -1040,6 +1090,8 @@ def _write_scan_marker(
         rec["scan_budget_seconds"] = float(budget_seconds)
     if scan_seconds is not None:
         rec["scan_seconds"] = round(float(scan_seconds), 3)
+    if guardian_observation is not None:
+        rec["guardian_observation"] = guardian_observation
     path.write_text(json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
     return rec
 
@@ -1920,7 +1972,7 @@ class ScanResult:
     before; it is what makes a partial scan say so instead of looking complete.
     """
 
-    __slots__ = ("opened", "status", "skipped", "shards", "unreached")
+    __slots__ = ("opened", "status", "skipped", "shards", "unreached", "observation")
 
     def __init__(
         self,
@@ -1929,12 +1981,16 @@ class ScanResult:
         skipped: int = 0,
         shards: list[dict] | None = None,
         unreached: list[str] | None = None,
+        observation: dict | None = None,
     ) -> None:
         self.opened = opened
         self.status = status
         self.skipped = skipped
         self.shards = shards or []
         self.unreached = unreached or []
+        # Set only by scan_guardian: the guardian lifecycle's working state,
+        # which scan_all writes into the certificate (spec v2, 4.2).
+        self.observation = observation
 
 
 # ── PER-SHARD WATERMARKS ───────────────────────────────────────────────────
@@ -2499,6 +2555,381 @@ def _guardian_payload(root: Path, provider=None) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
+# ── THE GUARDIAN LIFECYCLE: helpers (builder spec v2, 2026-11-15) ───────────
+#
+# Rules in one place, each section number is the spec's:
+#   3.1  a probe is unavailable, unmeasured or measured; only a measured probe
+#        says anything is ABSENT, and only a counted one advances a streak.
+#   3.2  identity is the condition (v2 id), not the wording.
+#   3.5  legacy text-id rows for a keyed condition are adopted onto the v2 id.
+#   5    an open row absent from GUARDIAN_CLEAR_PROBES counted probes closes;
+#        a sweep-made close reopens on presence.
+#   6    a person's acknowledgement reopens only after the condition was
+#        absent GUARDIAN_CLEAR_PROBES counted probes after the close and then
+#        returns. A dismissal is never reopened by the sweep.
+#   4.2  streaks live in the certificate; absence records live in the ledger.
+#
+# Every write goes through `_guardian_guarded_append`, which re-reads the row
+# under the append lock: a person's ack landing between the sweep's read and
+# its write is never silently undone.
+
+
+def _guardian_guarded_append(
+    sid: str,
+    row: dict,
+    root: Path | None,
+    *,
+    expected: dict | None,
+    expect_absent: bool,
+) -> bool:
+    """Append ``row`` only if the row for ``sid`` is still what the decision
+    was made on. Returns whether it appended.
+
+    ``expect_absent=True``: append only when no row exists for ``sid``.
+    Otherwise append only when the current row EQUALS ``expected`` as a whole
+    dict (not ``updated_at`` alone, which an old row may lack). Do not copy the
+    thread reopen's bare ``_append``.
+    """
+    if not expect_absent and expected is None:
+        raise ValueError("expected is required unless expect_absent is True")
+    with _append_lock(root) as fh:
+        current = _latest_view(root).get(sid)
+        if expect_absent:
+            if current is not None:
+                return False
+        elif current != expected:
+            return False
+        _append_locked(fh, row)
+        return True
+
+
+def _guardian_observation_default() -> dict:
+    return {
+        "version": GUARDIAN_OBSERVATION_VERSION,
+        "last_probe_at": None,
+        "last_probe_class": None,
+        "last_measured_probe_at": None,
+        "last_counted_probe_at": None,
+        "present": [],
+        "consecutive_unavailable": 0,
+        "first_unavailable_at": None,
+        "streaks": {},
+    }
+
+
+def _guardian_time_or_none_ok(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and _parse_dt(value) is not None)
+
+
+def _guardian_observation_valid(block: Any) -> bool:
+    """True when ``block`` has the shape spec v2 4.2 names, field by field."""
+    if not isinstance(block, dict):
+        return False
+    version = block.get("version")
+    if isinstance(version, bool) or version != GUARDIAN_OBSERVATION_VERSION:
+        return False
+    for key in (
+        "last_probe_at",
+        "last_measured_probe_at",
+        "last_counted_probe_at",
+        "first_unavailable_at",
+    ):
+        if key not in block or not _guardian_time_or_none_ok(block[key]):
+            return False
+    if block.get("last_probe_class", "missing") not in (
+        "measured",
+        "unmeasured",
+        "unavailable",
+        None,
+    ):
+        return False
+    present = block.get("present")
+    if not isinstance(present, list) or any(not isinstance(p, str) or not p for p in present):
+        return False
+    count = block.get("consecutive_unavailable")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return False
+    streaks = block.get("streaks")
+    if not isinstance(streaks, dict):
+        return False
+    for sid, entry in streaks.items():
+        if not isinstance(sid, str) or not isinstance(entry, dict):
+            return False
+        n = entry.get("count")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            return False
+        since = entry.get("since")
+        if not isinstance(since, str) or _parse_dt(since) is None:
+            return False
+        if "close_ref" in entry and not _guardian_time_or_none_ok(entry["close_ref"]):
+            return False
+    return True
+
+
+def _read_guardian_observation(
+    prev_marker: dict | None, root: Path | None, marker_error: str | None = None
+) -> dict:
+    """The previous certificate's ``guardian_observation``, or the empty
+    default. NEVER raises and never touches ``_validate_marker``: a malformed
+    block must not make the certificate invalid, because an invalid
+    certificate makes ``_refresh_decision`` refuse with a quarantine
+    instruction for an undamaged ledger.
+
+    One diagnostic line when something could have been lost: a marker file
+    existed (or failed to read) and its block is unusable. A fresh root with no
+    certificate at all has nothing to lose and logs nothing.
+    """
+    block = prev_marker.get("guardian_observation") if isinstance(prev_marker, dict) else None
+    if _guardian_observation_valid(block):
+        return _guardian_observation_copy(block)  # type: ignore[arg-type]
+    try:
+        had_marker = scan_marker_path(root).exists()
+    except OSError:
+        had_marker = True
+    if had_marker or marker_error:
+        if prev_marker is None:
+            why = f"no usable previous certificate ({marker_error or 'discarded'})"
+        elif block is None:
+            why = "the previous certificate carries no guardian_observation"
+        else:
+            why = "the previous guardian_observation failed its type checks"
+        _log_diagnostic(
+            root,
+            "guardian_observation reset to the empty default",
+            ValueError(f"{why}; streaks restart, nothing closes on lost state"),
+        )
+    return _guardian_observation_default()
+
+
+def _guardian_observation_copy(block: dict) -> dict:
+    out = dict(block)
+    out["present"] = list(block["present"])
+    out["streaks"] = {sid: dict(entry) for sid, entry in block["streaks"].items()}
+    return out
+
+
+def _guardian_row_is_v2(rec: dict) -> bool:
+    origin = rec.get("origin")
+    native = origin.get("native_id") if isinstance(origin, dict) else None
+    return isinstance(native, str) and native.startswith(GUARDIAN_KEY_PREFIX)
+
+
+def _guardian_row_text(rec: dict) -> str | None:
+    """A legacy row's issue text: ``origin.native_id``, else ``concern``."""
+    origin = rec.get("origin")
+    if isinstance(origin, dict) and isinstance(origin.get("native_id"), str):
+        return origin["native_id"]
+    concern = rec.get("concern")
+    return concern if isinstance(concern, str) else None
+
+
+def _guardian_row_key(rec: dict) -> tuple[str, str] | None:
+    """The condition key of a LEGACY row, or None when it is unmappable."""
+    from . import guardian_tools
+
+    text = _guardian_row_text(rec)
+    return guardian_tools.issue_key(text) if text else None
+
+
+def _guardian_carry(rec: dict) -> dict:
+    """kind, concern and origin carried forward exactly as ``ack_signal`` does."""
+    origin = rec.get("origin")
+    return {
+        "kind": _text_or_none(rec.get("kind")),
+        "concern": _text_or_none(rec.get("concern")),
+        "origin": origin if isinstance(origin, dict) else None,
+    }
+
+
+def _guardian_close_row(rec: dict, reason: str) -> dict:
+    """A close written by the sweep: state ``acted``, closer ``guardian-sweep``."""
+    now = _now()
+    return _row(
+        signal_id=rec["signal_id"],
+        source="guardian",
+        produced_at=rec.get("produced_at") or now,
+        owner=rec.get("owner") or "watch-2/3",
+        state="acted",
+        reason=reason,
+        closed_by=GUARDIAN_SWEEP_CLOSER,
+        closed_at=now,
+        updated_at=now,
+        **_guardian_carry(rec),
+    )
+
+
+def _guardian_reopen_row(rec: dict, t_probe: datetime, concern: str | None) -> dict:
+    """Spec v2 section 7. ``produced_at`` is the recurrence time in the
+    ledger's form, so the stale gauges age the new episode, and the concern is
+    refreshed to the current wording (the only time it changes)."""
+    carry = _guardian_carry(rec)
+    row = _row(
+        signal_id=rec["signal_id"],
+        source="guardian",
+        produced_at=_ledger_ts(t_probe),
+        owner=rec.get("owner") or "watch-2/3",
+        state="open",
+        reason=None,
+        closed_by=None,
+        closed_at=None,
+        updated_at=_now(),
+        kind=carry["kind"] or "issue",
+        concern=_text_or_none(concern) or carry["concern"],
+        origin=carry["origin"],
+    )
+    absent_at = rec.get("absent_after_close_at")
+    row["reopened"] = {
+        "prev_state": rec.get("state"),
+        "prev_closed_by": rec.get("closed_by"),
+        "prev_closed_at": rec.get("closed_at"),
+        "absent_at": absent_at if isinstance(absent_at, str) else None,
+    }
+    return row
+
+
+def _guardian_event_time(rec: dict) -> datetime | None:
+    if rec.get("state") == "open":
+        return _parse_dt(rec.get("produced_at"))
+    return _parse_dt(rec.get("closed_at"))
+
+
+def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict:
+    """S for one group of mappable legacy rows, decided by the group's LATEST
+    EVENT (spec v2 3.5 step A, HQ decision F3). A tie between an open row's
+    produced_at and a close's closed_at starts S open: the reading that closes
+    less."""
+    opens = [r for r in group if r.get("state") == "open"]
+    timed = [(t, r) for r in group if (t := _guardian_event_time(r)) is not None]
+    start_open: bool
+    closed_pick: dict | None = None
+    if timed:
+        latest = max(t for t, _ in timed)
+        at_latest = [r for t, r in timed if t == latest]
+        if any(r.get("state") == "open" for r in at_latest):
+            start_open = True
+        else:
+            start_open = False
+            closed_pick = max(at_latest, key=lambda r: str(r.get("signal_id")))
+    elif opens:
+        start_open = True
+    else:
+        start_open = False
+        closed_pick = max(group, key=lambda r: str(r.get("signal_id")))
+    origin = _origin("guardian", native, path=GUARDIAN_ORIGIN_PATH)
+    adopted_from = sorted(str(r["signal_id"]) for r in group)
+    now = _now()
+    if start_open:
+        far = datetime.max.replace(tzinfo=timezone.utc)
+        earliest = min(opens, key=lambda r: _parse_dt(r.get("produced_at")) or far)
+        newest = max(
+            opens,
+            key=lambda r: _parse_dt(r.get("produced_at"))
+            or datetime.min.replace(tzinfo=timezone.utc),
+        )
+        row = _row(
+            signal_id=sid,
+            source="guardian",
+            produced_at=earliest.get("produced_at") or now,
+            owner=earliest.get("owner") or "watch-2/3",
+            state="open",
+            reason=None,
+            closed_by=None,
+            closed_at=None,
+            updated_at=now,
+            kind="issue",
+            concern=_text_or_none(newest.get("concern"))
+            or _text_or_none(_guardian_row_text(newest)),
+            origin=origin,
+        )
+    else:
+        assert closed_pick is not None
+        row = _row(
+            signal_id=sid,
+            source="guardian",
+            produced_at=closed_pick.get("produced_at") or now,
+            owner=closed_pick.get("owner") or "watch-2/3",
+            state=closed_pick["state"],
+            reason=closed_pick.get("reason"),
+            closed_by=closed_pick.get("closed_by"),
+            closed_at=closed_pick.get("closed_at"),
+            updated_at=now,
+            kind=_text_or_none(closed_pick.get("kind")),
+            concern=_text_or_none(closed_pick.get("concern")),
+            origin=origin,
+        )
+    row["adopted_from"] = adopted_from
+    return row
+
+
+def _guardian_adopt(root: Path, deadline: float | None) -> tuple[int, set[tuple[str, str]], bool]:
+    """Spec v2 3.5. ``(opened, unreached_keys, cut)``.
+
+    Group the fold's mappable legacy guardian rows by key. Step A writes S when
+    it has no row; step B, always after step A, closes every OPEN row of the
+    group as renamed. Writing S first means a reader between the two appends
+    sees one extra open row for well under a second (HQ decision F10c): never
+    lose a condition to gain a tidy count.
+    """
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for rec in list(_latest_view(root).values()):
+        if rec.get("source") != "guardian" or _guardian_row_is_v2(rec):
+            continue
+        key = _guardian_row_key(rec)
+        if key is not None:
+            groups.setdefault(key, []).append(rec)
+    opened = 0
+    keys = sorted(groups)
+    for i, key in enumerate(keys):
+        if _budget_exceeded(deadline):
+            return opened, set(keys[i:]), True
+        native = guardian_native_id(*key)
+        sid = signal_id_for("guardian", native)
+        # A v2 row that lost its origin would read as a legacy row keyed to
+        # ITSELF; never let adoption rename a row to its own id.
+        group = [r for r in groups[key] if str(r.get("signal_id")) != sid]
+        if not group:
+            continue
+        if _latest_view(root).get(sid) is None:
+            row = _guardian_adopted_row(sid, native, group)
+            appended = _guardian_guarded_append(sid, row, root, expected=None, expect_absent=True)
+            if appended and row["state"] == "open":
+                opened += 1
+        for rec in group:
+            if rec.get("state") != "open":
+                continue
+            _guardian_guarded_append(
+                str(rec["signal_id"]),
+                _guardian_close_row(rec, f"renamed: now tracked as {sid}"),
+                root,
+                expected=rec,
+                expect_absent=False,
+            )
+    return opened, set(), False
+
+
+def _guardian_probe_class(payload: dict, issues: list, skipped: int) -> str:
+    """``measured`` or ``unmeasured`` for a payload that carries an issue list
+    (spec v2 3.1 and 3.1a). A missing or wrong field fails toward unmeasured."""
+    from . import guardian_tools
+
+    rc = payload.get("listener_returncode")
+    if type(rc) is not int or rc != 0:
+        return "unmeasured"
+    if payload.get("listener_control_seen") is not True:
+        return "unmeasured"
+    score = payload.get("health_score")
+    if isinstance(score, bool) or not isinstance(score, int):
+        return "unmeasured"
+    partial_texts = {guardian_tools.LISTENERS_NOT_READ_ISSUE, guardian_tools.UNPARSED_ISSUE}
+    if any(isinstance(i, str) and i.strip() in partial_texts for i in issues):
+        return "unmeasured"
+    if _parse_dt(payload.get("timestamp")) is None:
+        return "unmeasured"
+    if skipped > 0:
+        return "unmeasured"
+    return "measured"
+
+
 def scan_guardian(
     root: Path,
     owner: str = "watch-2/3",
@@ -2506,27 +2937,110 @@ def scan_guardian(
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
+    prev_observation: dict | None = None,
 ) -> ScanResult:
     """NO WATERMARKS, AND THAT IS NOT AN OVERSIGHT. Guardian posture is a live
     probe of the box, not a file, so there is nothing whose mtime could stand
     in for it. It is re-measured on every sweep — which is also what keeps a
-    guardian that went unavailable from carrying a stale "ok" forward."""
+    guardian that went unavailable from carrying a stale "ok" forward.
+
+    THE LIFECYCLE (builder spec v2, 2026-11-15; helpers above). The guardian
+    has no timestamps per issue, so a signal closes on ABSENCE, and absence is
+    only ever read from a MEASURED probe: lsof exited 0, the read reached this
+    process's own listener, the score is a number, nothing was left unparsed
+    or unidentified, and the probe carries a timestamp. An unavailable or
+    partial read is neither present nor absent. ``prev_observation`` is the
+    working state ``scan_all`` carries in the certificate; the returned
+    ``ScanResult.observation`` is the state to write back. The deadline is
+    checked before each adoption group and each row of the walk; a cut walk
+    names ``guardian:lifecycle`` in ``unreached``.
+
+    Order: adoption, classify, present set and outage counters, open new
+    identities, walk the rows once, build the new block.
+    """
+    from . import guardian_tools
+
+    t_sweep = _parse_dt(_now()) or datetime.now(timezone.utc)
+    if _guardian_observation_valid(prev_observation):
+        obs = _guardian_observation_copy(prev_observation)  # type: ignore[arg-type]
+    else:
+        obs = _guardian_observation_default()
+    prior_streaks = {sid: dict(entry) for sid, entry in obs["streaks"].items()}
+    streaks = {sid: dict(entry) for sid, entry in prior_streaks.items()}
+
+    # 2. ADOPTION, before the payload is read: it does not depend on the probe.
+    opened, unreached_keys, cut = _guardian_adopt(root, deadline)
+
+    # 3. READ AND CLASSIFY.
     payload = _guardian_payload(root, provider=provider)
+    issues: list = []
+    status: str
     if payload is None:
         # UNAVAILABLE, NOT ZERO. This status is what stops the heartbeat
         # rendering a guardian it could not read as a guardian with no issues.
-        return ScanResult(0, "unavailable")
-    issues = payload.get("issues") or []
-    if not isinstance(issues, list):
-        return ScanResult(0, "unavailable:issues is not a list")
-    n = 0
+        klass, status = "unavailable", "unavailable"
+    elif payload.get("issues") is None:
+        # A PAYLOAD THAT DOES NOT CARRY THE LIST SAID NOTHING ABOUT ISSUES. The
+        # old `or []` read it as "measured, nothing present" (spec v2 F4).
+        klass, status = "unavailable", "unavailable:issues missing"
+    elif not isinstance(payload.get("issues"), list):
+        klass, status = "unavailable", "unavailable:issues is not a list"
+    else:
+        klass, status = "pending", "ok"
+        issues = payload["issues"]
+
+    # 4. THE PRESENT SET: signal id -> (native id, concern text, key).
+    present: dict[str, tuple[str, str | None, tuple[str, str] | None]] = {}
     skipped = 0
     for issue in issues:
         if issue == "No issues detected":
             continue
-        native = _native_id_text(issue)
-        if native is None:
+        native_text = _native_id_text(issue)
+        if native_text is None:
             skipped += 1
+            continue
+        key = guardian_tools.issue_key(native_text)
+        native = guardian_native_id(*key) if key is not None else native_text
+        sid = signal_id_for("guardian", native)
+        if sid not in present:  # two texts on one key: keep the first's concern
+            present[sid] = (native, _text_or_none(native_text), key)
+    t_probe = t_sweep
+    if klass == "pending":
+        klass = _guardian_probe_class(payload, issues, skipped)  # type: ignore[arg-type]
+        status = _degrade("ok", skipped)
+        t_probe = _parse_dt(payload.get("timestamp")) or t_sweep  # type: ignore[union-attr]
+    if klass == "unavailable":
+        obs["consecutive_unavailable"] += 1
+        if obs["first_unavailable_at"] is None:
+            obs["first_unavailable_at"] = _ledger_ts(t_sweep)
+        first = _parse_dt(obs["first_unavailable_at"])
+        if (
+            obs["consecutive_unavailable"] >= GUARDIAN_UNAVAILABLE_RAISE_SWEEPS
+            and first is not None
+            and (t_sweep - first).total_seconds() >= GUARDIAN_UNAVAILABLE_RAISE_SECONDS
+        ):
+            native = guardian_native_id("probe_unavailable", "guardian")
+            present[signal_id_for("guardian", native)] = (
+                native,
+                GUARDIAN_OUTAGE_CONCERN,
+                ("probe_unavailable", "guardian"),
+            )
+    else:
+        obs["consecutive_unavailable"] = 0
+        obs["first_unavailable_at"] = None
+    last_counted = _parse_dt(obs["last_counted_probe_at"])
+    counted = klass == "measured" and (
+        last_counted is None
+        or (t_probe - last_counted).total_seconds() >= GUARDIAN_MIN_PROBE_SPACING_SECONDS
+    )
+
+    # 5. OPEN NEW IDENTITIES. Not budgeted (bounded by the payload). A key whose
+    # adoption group the cut did not reach is skipped, so S is never opened
+    # fresh beside a person's close of the old wording.
+    for sid, (native, concern, key) in present.items():
+        if key is not None and key in unreached_keys:
+            continue
+        if _latest_view(root).get(sid) is not None:
             continue
         if open_signal(
             source="guardian",
@@ -2535,13 +3049,138 @@ def scan_guardian(
             owner=owner,
             root=root,
             kind="issue",
-            concern=_text_or_none(native),
+            # THE PAYLOAD'S TEXT, never the native id: a v2 id is a hash.
+            concern=concern,
             # No file: the guardian posture is a live probe of the box, so the
             # honest provenance is the reader that produced it, not a path.
-            origin_path="guardian:dashboard_readers.read_guardian",
+            origin_path=GUARDIAN_ORIGIN_PATH,
         ):
-            n += 1
-    return ScanResult(n, _degrade("ok", skipped), skipped)
+            opened += 1
+
+    # 6. THE WALK: v2 rows and unmappable legacy rows, once.
+    candidates = sorted(
+        sid
+        for sid, rec in _latest_view(root).items()
+        if rec.get("source") == "guardian"
+        and (_guardian_row_is_v2(rec) or _guardian_row_key(rec) is None)
+    )
+    reached: set[str] = set()
+    for sid in [] if cut else candidates:
+        if _budget_exceeded(deadline):
+            cut = True
+            break
+        reached.add(sid)
+        rec = _latest_view(root).get(sid)
+        if rec is None:
+            continue
+        state = rec.get("state")
+        is_present = sid in present
+        if state == "open":
+            if is_present:
+                streaks.pop(sid, None)
+            elif counted:
+                entry = streaks.get(sid)
+                if entry is None or entry.get("close_ref") is not None:
+                    entry = {"count": 0, "since": _ledger_ts(t_probe), "close_ref": None}
+                entry = dict(entry, count=int(entry["count"]) + 1)
+                if entry["count"] >= GUARDIAN_CLEAR_PROBES:
+                    reason = (
+                        f"absent from {GUARDIAN_CLEAR_PROBES} measured guardian probes, "
+                        f"{entry['since']} to {_ledger_ts(t_probe)}"
+                    )
+                    _guardian_guarded_append(
+                        sid,
+                        _guardian_close_row(rec, reason),
+                        root,
+                        expected=rec,
+                        expect_absent=False,
+                    )
+                    streaks.pop(sid, None)
+                else:
+                    streaks[sid] = entry
+            continue
+        closer = rec.get("closed_by")
+        closer = closer.strip() if isinstance(closer, str) else ""
+        if closer in SOURCE_DERIVED_CLOSERS:
+            # A SWEEP-MADE CLOSE IS ONLY AN INFERENCE; presence, from any
+            # payload class, is positive evidence and reopens it.
+            streaks.pop(sid, None)
+            if is_present and _guardian_guarded_append(
+                sid,
+                _guardian_reopen_row(rec, t_probe, present[sid][1]),
+                root,
+                expected=rec,
+                expect_absent=False,
+            ):
+                opened += 1
+            continue
+        if not _guardian_row_is_v2(rec):
+            # An unmappable row closed by a person: outside rule 2, no absence
+            # record ever (HQ decision F7).
+            streaks.pop(sid, None)
+            continue
+        if state == "dismissed":
+            streaks.pop(sid, None)
+            continue
+        closed_at_raw = rec.get("closed_at")
+        closed_at = _parse_dt(closed_at_raw)
+        absent_at = _parse_dt(rec.get("absent_after_close_at"))
+        valid = absent_at is not None and closed_at is not None and absent_at > closed_at
+        if valid:
+            if is_present and _guardian_guarded_append(
+                sid,
+                _guardian_reopen_row(rec, t_probe, present[sid][1]),
+                root,
+                expected=rec,
+                expect_absent=False,
+            ):
+                opened += 1
+                streaks.pop(sid, None)
+            continue
+        if is_present:
+            # The condition simply continues: not a recurrence.
+            streaks.pop(sid, None)
+            continue
+        if counted and closed_at is not None and t_probe > closed_at:
+            entry = streaks.get(sid)
+            if entry is None or entry.get("close_ref") != closed_at_raw:
+                entry = {"count": 0, "since": _ledger_ts(t_probe), "close_ref": closed_at_raw}
+            entry = dict(entry, count=int(entry["count"]) + 1)
+            if entry["count"] >= GUARDIAN_CLEAR_PROBES:
+                copy = dict(rec, absent_after_close_at=_ledger_ts(t_probe), updated_at=_now())
+                _guardian_guarded_append(sid, copy, root, expected=rec, expect_absent=False)
+                streaks.pop(sid, None)
+            else:
+                streaks[sid] = entry
+
+    # 7. THE NEW BLOCK. A streak for a row the walk did not reach is carried
+    # forward unchanged; one for a row that is no longer a candidate is dropped.
+    candidate_set = set(candidates)
+    final_streaks: dict[str, dict] = {}
+    for sid in candidate_set:
+        if sid in reached:
+            if sid in streaks:
+                final_streaks[sid] = streaks[sid]
+        elif sid in prior_streaks:
+            final_streaks[sid] = prior_streaks[sid]
+    if klass != "unavailable":
+        obs["last_probe_at"] = _ledger_ts(t_probe)
+    obs["last_probe_class"] = klass
+    if klass == "measured":
+        obs["last_measured_probe_at"] = _ledger_ts(t_probe)
+    if counted:
+        # Set even when the walk was cut: a probe that already advanced some
+        # streaks can never be counted again inside the spacing window.
+        obs["last_counted_probe_at"] = _ledger_ts(t_probe)
+    obs["present"] = sorted(present)
+    obs["streaks"] = final_streaks
+    return ScanResult(
+        opened,
+        status,
+        skipped,
+        unreached=[GUARDIAN_LIFECYCLE_UNREACHED] if cut else [],
+        observation=obs,
+    )
 
 
 def _shard_rel(shard: Path, root: Path) -> str:
@@ -2592,7 +3231,36 @@ def _thread_native_id(rec: dict, shard: Path, index: int, rel: str | None = None
 # string "watch-2/3" would have their ack treated as source-derived. The tool
 # surface cannot produce it — dispatch identities are namespaced `seat:` —
 # but a direct library call could.
-SOURCE_DERIVED_CLOSERS = frozenset({"watch-2/3", "drain", "nape-ack"})
+#
+# ── THE GUARDIAN LIFECYCLE (builder spec v2, 2026-11-15) ─────────────────────
+#
+# The sweep closes a guardian signal whose condition has been ABSENT from
+# GUARDIAN_CLEAR_PROBES counted measured probes, and reopens it when the
+# condition is present again. `guardian-sweep` is its closer: it must differ
+# from the producer `guardian` (which `ack_signal` refuses as a closer) and has
+# no colon (`_actor_identity` strips one namespace). Being in
+# SOURCE_DERIVED_CLOSERS also makes it a reserved seat name.
+GUARDIAN_SWEEP_CLOSER = "guardian-sweep"
+#: Counted measured absences before the sweep closes an open row, and before
+#: it records a person-closed row's condition as absent after the close.
+GUARDIAN_CLEAR_PROBES = 2
+#: Two counted probes are at least this far apart BY PROBE TIMESTAMP, so the
+#: 45 s reader cache can never count one probe twice.
+GUARDIAN_MIN_PROBE_SPACING_SECONDS = 600
+#: A probe outage is raised as its own signal only after this many consecutive
+#: unavailable sweeps AND this long since the first of them.
+GUARDIAN_UNAVAILABLE_RAISE_SWEEPS = 2
+GUARDIAN_UNAVAILABLE_RAISE_SECONDS = 3600
+#: Prefix and hash length of a structured guardian native id (spec v2, 3.2).
+GUARDIAN_KEY_PREFIX = "v2|"
+GUARDIAN_HASH_HEX = 12
+GUARDIAN_ORIGIN_PATH = "guardian:dashboard_readers.read_guardian"
+GUARDIAN_OUTAGE_CONCERN = "guardian probe unavailable"
+GUARDIAN_OBSERVATION_VERSION = 1
+#: What a deadline-cut guardian walk names in `ScanResult.unreached`.
+GUARDIAN_LIFECYCLE_UNREACHED = "guardian:lifecycle"
+
+SOURCE_DERIVED_CLOSERS = frozenset({"watch-2/3", "drain", "nape-ack", GUARDIAN_SWEEP_CLOSER})
 
 
 def _may_reopen(latest: dict, source_produced_at: str) -> bool:
@@ -2935,6 +3603,11 @@ def scan_all(
     prev_statuses = (prev_marker or {}).get("source_status")
     if not isinstance(prev_statuses, dict):
         prev_statuses = {}
+    # THE GUARDIAN LIFECYCLE'S WORKING STATE, read LENIENTLY (spec v2, 4.2).
+    # After the integrity reset above on purpose: a certificate over a
+    # rewritten ledger carries streaks about rows that may no longer be there.
+    # Any loss resets toward NOT closing and NOT writing an absence copy.
+    prev_observation = _read_guardian_observation(prev_marker, r, _prev_marker_error)
 
     def _prev(name: str) -> tuple[dict | None, str | None]:
         block = prev_watermarks.get(name)
@@ -2951,7 +3624,14 @@ def scan_all(
         ("decision", lambda: scan_decisions(r, owner, *_prev("decision"), deadline)),
         (
             "guardian",
-            lambda: scan_guardian(r, owner, guardian_provider, *_prev("guardian"), deadline),
+            lambda: scan_guardian(
+                r,
+                owner,
+                guardian_provider,
+                *_prev("guardian"),
+                deadline,
+                prev_observation=prev_observation,
+            ),
         ),
         ("thread", lambda: scan_threads(r, owner, *_prev("thread"), deadline)),
     )
@@ -2959,6 +3639,10 @@ def scan_all(
     source_status: dict[str, str] = {}
     watermarks: dict[str, dict] = {}
     unreached: list[str] = []
+    # Written forward unchanged when the guardian is not configured, never
+    # started, or raises; replaced by whatever scan_guardian RETURNS otherwise,
+    # including a deadline-cut walk's block (it knows which streaks it moved).
+    guardian_observation = prev_observation
     # DECLARED INAPPLICABLE, NOT INFERRED (judgment 2). Only an explicit
     # human-written declaration in signals/sources.json takes a source out of
     # scope. A missing file, a probe returning None, or a scanner raising
@@ -2995,6 +3679,8 @@ def scan_all(
                 _log_diagnostic(r, f"source {name!r} raised during scan_all", exc)
                 continue
             counts[name] = result.opened
+            if name == "guardian" and result.observation is not None:
+                guardian_observation = result.observation
             if result.unreached:
                 source_status[name] = f"partial:{len(result.unreached)} shard(s) {budget_note}"
                 unreached.append(name)
@@ -3015,6 +3701,7 @@ def scan_all(
         unreached=sorted(unreached),
         budget_seconds=budget,
         scan_seconds=time.monotonic() - started,
+        guardian_observation=guardian_observation,
     )
     return {
         "counts": counts,
@@ -3609,10 +4296,21 @@ def _display_copy(rec: dict, marker: str, counts: dict[str, int]) -> dict:
     origin = rec.get("origin")
     if concern is not None and isinstance(origin, dict):
         form = _collapsed(concern) if isinstance(concern, str) else ""
+        # A GUARDIAN NATIVE ID IS WITHHELD WITH THE CONCERN, CONTAINED OR NOT
+        # (guardian lifecycle spec v2, 4.5). A v2 id is a hash and carries no
+        # readable resource, so this is defence in depth: no guardian native id
+        # is shown at all while its concern is withheld.
+        guardian = rec.get("source") == "guardian"
         replaced = {
             key: WITHHELD_ORIGIN_FIELD
             for key in ("native_id", "path")
             if _carries(origin.get(key), form)
+            or (
+                key == "native_id"
+                and guardian
+                and isinstance(origin.get(key), str)
+                and origin[key].strip()
+            )
         }
         if replaced:
             out["origin"] = {**origin, **replaced}
@@ -3747,9 +4445,56 @@ def list_signals(
                 "origin": rec.get("origin"),
             }
         )
+    if any(r.get("source") == "guardian" for r in rows):
+        observation_for = _guardian_listing_observation(root)
+        for r in rows:
+            if r.get("source") == "guardian":
+                r["observation"] = observation_for(r.get("signal_id"))
     rows.sort(key=lambda r: (r.get("opened_at") or "", r.get("signal_id") or ""))
     bounded = max(1, min(int(limit or LIST_DEFAULT_LIMIT), LIST_MAX_LIMIT))
     return rows[:bounded]
+
+
+def _guardian_listing_observation(root: Path | None):
+    """Read-time observation for listed guardian rows (spec v2, 4.4).
+
+    One read of the current certificate per listing, not one ledger row per
+    guardian row per sweep. Unreadable certificate or block: ``unknown`` and
+    nulls. Carries no issue text.
+    """
+    try:
+        marker, _err = _read_scan_marker(root)
+    except Exception:  # noqa: BLE001 — a listing must not fail on its gloss
+        marker = None
+    block = marker.get("guardian_observation") if isinstance(marker, dict) else None
+    if not _guardian_observation_valid(block):
+        block = None
+
+    def observation_for(sid: Any) -> dict:
+        if block is None:
+            return {
+                "state": "unknown",
+                "last_probe_class": None,
+                "last_measured_probe_at": None,
+                "measured_age_seconds": None,
+            }
+        if sid in block["present"]:
+            state = "present"
+        elif block["last_probe_class"] == "measured" and block["consecutive_unavailable"] == 0:
+            state = "absent"
+        else:
+            state = "unknown"
+        measured_at = _parse_dt(block["last_measured_probe_at"])
+        now = _parse_dt(_now())
+        age = int((now - measured_at).total_seconds()) if measured_at and now else None
+        return {
+            "state": state,
+            "last_probe_class": block["last_probe_class"],
+            "last_measured_probe_at": block["last_measured_probe_at"],
+            "measured_age_seconds": age,
+        }
+
+    return observation_for
 
 
 def handle_signal_tool(
