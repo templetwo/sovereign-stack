@@ -24,6 +24,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import time
 from collections.abc import Iterable
@@ -331,6 +332,59 @@ UNPARSED_ISSUE = "listener lines not understood by the parser"
 LISTENERS_NOT_READ_ISSUE = "listeners not read: the probe returned nothing"
 #: The command name the Ollama rule is about, as lsof prints it.
 _OLLAMA_COMMAND = "ollama"
+#: The Ollama rule's issue text. Named so the scorer and ``issue_key`` read one string.
+OLLAMA_EVERY_INTERFACE_ISSUE = "Ollama exposed on all interfaces"
+
+_EVERY_INTERFACE_RE = re.compile(r"^listens on every interface: (.+)$")
+_HOUSE_NETWORK_RE = re.compile(r"^listens on the house network: port (\d+) \((.*)\)$")
+
+
+# ── ISSUE TEXT BUILDERS AND THEIR INVERSE (guardian lifecycle spec v2, 3.2) ──
+#
+# The scorer builds every keyed issue text through these, and ``issue_key``
+# parses the same shapes back, so the text and the identity cannot drift apart
+# (bound by tests/test_guardian_lifecycle.py T19). The key is the field the
+# expected list allows by: a command for every-interface issues, a port for
+# house-network issues. It is NOT carried in the payload.
+
+
+def issue_every_interface(command: str) -> str:
+    return f"listens on every interface: {command}"
+
+
+def issue_house_network(port: int, commands: Iterable[str]) -> str:
+    return f"listens on the house network: port {port} ({', '.join(sorted(commands))})"
+
+
+def issue_key(text: str) -> tuple[str, str] | None:
+    """``(condition, resource)`` for an issue text the scorer produces, else None.
+
+    The resource is readable here and is never stored in a ledger id (the
+    ledger keeps a short hash of it). A command is casefolded so the Ollama
+    rule's text (keyed ``ollama``) and an every-interface issue for a command
+    lsof prints as ``Ollama`` are one key, matching the scorer's own
+    case-insensitive Ollama duplicate skip. Two commands differing only by case
+    therefore share one signal: that merges, never splits, so it fails toward
+    not closing. Anything else (including old wordings no current code
+    produces) is None and keeps its text id.
+    """
+    if not isinstance(text, str):
+        return None
+    t = text.strip()
+    if t == OLLAMA_EVERY_INTERFACE_ISSUE:
+        return ("every_interface", _OLLAMA_COMMAND)
+    m = _EVERY_INTERFACE_RE.match(t)
+    if m:
+        command = m.group(1).strip().casefold()
+        return ("every_interface", command) if command else None
+    m = _HOUSE_NETWORK_RE.match(t)
+    if m:
+        return ("house_network", str(int(m.group(1))))
+    if t == UNPARSED_ISSUE:
+        return ("unparsed_lines", "lsof")
+    if t == LISTENERS_NOT_READ_ISSUE:
+        return ("listeners_not_read", "lsof")
+    return None
 
 
 def _expected_listeners_path() -> Path:
@@ -540,7 +594,7 @@ def _evaluate_status(
     issues: list[str] = []
     if not ollama_safe:
         health -= 30
-        issues.append("Ollama exposed on all interfaces")
+        issues.append(OLLAMA_EVERY_INTERFACE_ISSUE)
 
     every_cmds = sorted(
         cmd
@@ -553,7 +607,7 @@ def _evaluate_status(
     )
     for cmd in every_cmds:
         health -= 10
-        issues.append(f"listens on every interface: {cmd}")
+        issues.append(issue_every_interface(cmd))
 
     lan: dict[int, set[str]] = {}
     for r in sockets.values():
@@ -561,7 +615,7 @@ def _evaluate_status(
             lan.setdefault(r["port"], set()).add(r["command"])
     for port in sorted(lan):
         health -= 10
-        issues.append(f"listens on the house network: port {port} ({', '.join(sorted(lan[port]))})")
+        issues.append(issue_house_network(port, lan[port]))
 
     if unparsed:
         health -= 10
