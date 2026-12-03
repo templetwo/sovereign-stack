@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -328,6 +329,24 @@ class TestRunningReviewFixes:
     def test_git_failure_is_a_fixed_reason_with_no_git_text(self, tmp_path, monkeypatch):
         not_repo = tmp_path / "not-a-repo-zz9"
         not_repo.mkdir()
+        # The console's reader asks git itself (`git -C <folder> ...`), so the
+        # test tells git where to stop looking: tmp_path may sit inside a
+        # checkout (tests/conftest.py moves it into <checkout>/.pytest-tmp when
+        # the platform temp folder is a scratch root, as on Linux). Git never
+        # looks at a ceiling folder or above it, so only not_repo is searched.
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve()))
+        monkeypatch.delenv("GIT_DIR", raising=False)
+        monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+        if shutil.which("git") is not None:  # with no git the reader says "git not found"
+            probe = subprocess.run(
+                ["git", "-C", str(not_repo), "rev-parse", "--git-dir"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert probe.returncode != 0 and "not a git repository" in probe.stderr.lower(), (
+                "precondition: git must agree the folder is outside any repository"
+            )
         monkeypatch.setattr(web, "_LOADED", readers.capture_loaded(not_repo, 1, proc_start=None))
         run = web.build_snapshot()["running"]
         assert run["disk"]["commit"] is None
