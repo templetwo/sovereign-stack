@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..grounding import GroundingResult, grounded_extract
+from ..instants import stamp_key
 from .base import (
     COMPASS_PAUSE,
     COMPASS_PROCEED,
@@ -231,7 +232,7 @@ class UncertaintyResurfacer(BaseDaemon):
         # Oldest first; cap.
         uncertainties_sorted = sorted(
             uncertainties,
-            key=lambda u: str(u.get("timestamp", "")),
+            key=lambda u: stamp_key(u.get("timestamp")),
         )[: self.max_digest_uncertainties]
 
         # Grounding gate.

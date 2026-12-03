@@ -1,0 +1,9 @@
+{
+  "timestamp": "2026-12-02T19:42:55.723960",
+  "source_instance": "fixture-writer",
+  "source_session_id": "session_fixture_a",
+  "thread": "made-up",
+  "note": "A made-up handoff for the next made-up seat.",
+  "consumed_at": null,
+  "consumed_by": null
+}

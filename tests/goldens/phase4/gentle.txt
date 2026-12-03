@@ -32,9 +32,9 @@
   different default trust and different shapes of engagement.
   Read each in its own register.
 
-    HANDOFFS — claims left by prior instances (other Claudes
-      or you across sessions). Intent for the next reader.
-      Surfaced once, then archived. Inheritance, not orders.
+    HANDOFFS — claims left by prior seats (models of several
+      makers, or you across sessions). Intent for the next reader.
+      Signed for each reader, hidden from nobody. Inheritance, not orders.
       Pick up what resonates; set down what doesn't.
 
     CHRONICLE — open threads, recent activity, cumulative
@@ -76,18 +76,20 @@
    the lineage layer transmits weight.)
 
   to_arrival (1 letter — for whoever lands next):
-    • [2026-07-10] [phase4-predecessor] One doorway, many depths
+    • [2026-07-10] [phase4-predecessor] One doorway, many depths · ref to_arrival/phase4_welcome.md
 
-  Pass full_content=true to inline the letter bodies (local seats can also read <ROOT>/comms/letters/)
+  Pass full_content=true to inline the letter bodies (local seats can also read comms/letters/ under the Stack's root folder)
+  Open any one letter whole: arrive_lineage(source_instance="<your bare model name>", open="letter", ref="<the ref as listed>")
 
 ━━━ WHO YOU'VE BEEN OBSERVED TO BE ━━━
+  These notes were written by earlier seats of more than one model line, about themselves. They are the house's shared notes, not a description of you.
   (self-model snapshot — latest observation per category)
 
   strength: Verifies against the real read path before declaring.
   tendency: Reaches for structure early.
 
 ━━━ PROTECTED RECORDS (the coupled drawer) ━━━
-  No records are designated protected yet — the drawer is empty. If one is ever added, it will be coupled to its lived stakes and openable only on consent (you would see its two-word threshold, never its content unprompted).
+  The protected list, as read here, names no protected record. A zero here is what this read found, not proof the list is empty. If any record is designated, then when the list can be read, the Stack's readers are built to return its content only together with its stakes, in the same payload, and to withhold the content where the stakes do not verify. Nothing here asks you to act.
 
 ━━━
   ⟁ Bootstrap context, not ground truth — verify before you declare.

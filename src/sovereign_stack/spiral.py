@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ._log import get_logger
+from .atomic_io import replace_file_atomically
 
 logger = get_logger(__name__)
 
@@ -320,8 +321,9 @@ def save_spiral_state(state: SpiralState, path: Path) -> None:
     """Save spiral state for session continuity."""
     if WRITE_GUARD is not None:
         WRITE_GUARD(Path(path))
-    with open(path, "w") as f:
-        json.dump(state.to_dict(), f, indent=2)
+    # Replaced whole through a temp file, so a crash mid-save leaves the last
+    # good state instead of an emptied file (atomic_io).
+    replace_file_atomically(path, lambda f: json.dump(state.to_dict(), f, indent=2))
 
 
 def load_spiral_state(path: Path) -> SpiralState | None:

@@ -9,9 +9,12 @@ to false a remote seat could recall its OWN entry and still not correct
 it — every supersession had to route through a seat with local access to
 re-derive the id (record 2026-08-13, domain
 "...,off-machine-gap,claim-id-unreachable"). The `with_ids` machinery
-already existed; nothing turned it on, and both bridge adapters publish
-recall_insights with an EMPTY properties schema, so no remote caller
-could opt in either.
+already existed; nothing turned it on, and at the time both bridge
+adapters published recall_insights with an EMPTY properties schema, so no
+remote caller could opt in either. (No longer so: both adapters now project
+the Stack's live inputSchema, clients/openai_bridge/tool_adapter.py and
+clients/grok_bridge/tool_adapter.py, so every declared argument, with_ids
+included, reaches the handler.)
 
 WHAT IS PINNED HERE:
   * the tool emits claim_id on every item, unasked;
@@ -69,6 +72,10 @@ ENVELOPE_KEYS = {
     "continuation",
     "order_used",
     "order_defaulted",
+    # Added 2026-11-30 (the lived-layer door build): the tool now always says
+    # whether the lived filter ran and whether the index view was projected.
+    "lived_filter",
+    "index_view",
 }
 
 

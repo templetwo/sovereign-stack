@@ -157,14 +157,87 @@ function fmtUptime(seconds) {
   return `${s}s`;
 }
 
-function fmtClock(epochSeconds) {
-  if (!epochSeconds) return '—';
-  const d = new Date(epochSeconds * 1000);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+// ── Time: the Stack's, never the browser's (2026-12-01) ────────────────────
+// The owner's Local Time Law (part 6, "the door gives the time"): the present
+// time is the Stack's, and every time is his local time. So this page never
+// shows the browser's clock as the present time, and never formats a time in
+// the browser's zone. Three sources only:
+//   * snapshot.stack_time — the Stack's present time and zone (server clock);
+//   * snapshot.timestamp  — the snapshot's own moment; every "N ago" is
+//     measured from it, not from Date.now();
+//   * performance.now()   — elapsed time only (monotonic, not a wall clock),
+//     to advance the header between snapshots.
+// Absolute times are formatted in the Stack's zone and carry its label
+// ("EST"); stamps the server sends as stored text are printed as stored.
+// The pure functions below take every input as an argument, so a test runs
+// them under node with the process clock and zone set wrong on purpose.
+
+// Parts of one moment in `zone`, or null when the zone cannot be used here.
+function zoneParts(ms, zone) {
+  if (ms == null || !Number.isFinite(ms) || !zone) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, hourCycle: 'h23', weekday: 'short', year: 'numeric', month: 'short',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+    }).formatToParts(new Date(ms));
+    const num = new Intl.DateTimeFormat('en-US', { timeZone: zone, month: '2-digit' }).format(new Date(ms));
+    const p = {};
+    for (const x of parts) p[x.type] = x.value;
+    return {
+      y: p.year, mon: p.month, mo: num, d: p.day, wd: p.weekday,
+      h: p.hour === '24' ? '00' : p.hour, mi: p.minute, s: p.second, abbr: p.timeZoneName,
+    };
+  } catch (_) {
+    return null;
+  }
 }
 
-function fmtHM(epochMs) {
-  return new Date(epochMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+// One moment in `zone`, labelled with the zone's abbreviation. `form`:
+// 'hms' 11:35:02 EST · 'hm' 11:35 EST · 'iso' 2026-12-01 11:35:02 EST.
+function fmtZoned(ms, zone, form) {
+  const p = zoneParts(ms, zone);
+  if (!p) return '—';
+  if (form === 'hm') return `${p.h}:${p.mi} ${p.abbr}`;
+  if (form === 'iso') return `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}:${p.s} ${p.abbr}`;
+  return `${p.h}:${p.mi}:${p.s} ${p.abbr}`;
+}
+
+// A stored stamp as epoch ms. Numbers are epoch seconds (or ms when huge),
+// as the feed and the snapshot carry them. A string with Z or an offset is
+// that moment; a string with no zone (date-only included) is read as wall
+// time in the Stack's zone, as the Stack's own reader does
+// (instants.stamp_key), never in the browser's zone. NaN when unreadable.
+function parseStamp(value, zone) {
+  if (value == null) return NaN;
+  if (typeof value === 'number') return value * (value < 1e12 ? 1000 : 1);
+  if (typeof value !== 'string') return NaN;
+  const text = value.trim();
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(text)) return Date.parse(text);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?$/.exec(text);
+  if (!m) return NaN;
+  if (!zone) return NaN;
+  const frac = m[7] ? Number('0.' + m[7]) * 1000 : 0;
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  // The zone's offset at that wall time: format the guess in the zone, move
+  // the guess by the difference; a second pass settles a DST edge.
+  let guess = wall;
+  for (let i = 0; i < 2; i++) {
+    const p = zoneParts(guess, zone);
+    if (!p) return NaN;
+    guess += wall - Date.UTC(+p.y, +p.mo - 1, +p.d, +p.h, +p.mi, +p.s);
+  }
+  return guess + frac;
+}
+
+// "N ago", measured against refMs (the snapshot's own time). Empty when either
+// moment is unknown: no age at all rather than one from the browser clock.
+function relTime(t, refMs) {
+  if (t == null || !Number.isFinite(t) || refMs == null || !Number.isFinite(refMs)) return '';
+  const diff = Math.max(0, (refMs - t) / 1000);
+  if (diff < 60) return `${Math.round(diff)}s ago`;
+  if (diff < 3600) return `${Math.round(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.round(diff / 3600)}h ago`;
+  return `${Math.round(diff / 86400)}d ago`;
 }
 
 // Feed rows print HH:MM only, which reads as out-of-order the moment a lane
@@ -172,34 +245,70 @@ function fmtHM(epochMs) {
 // did; the synthesized WATCHMAN lane replays sweeps from the spool and does.
 // Same-day rows keep the compact form; anything else is prefixed with its
 // date, so "20:28 above 19:59" is either sorted or visibly a different day.
+// "Today" is the snapshot's day in the Stack's zone.
+function fmtFeedTimeIn(epochMs, refMs, zone) {
+  if (epochMs == null || !Number.isFinite(epochMs)) return '';
+  const p = zoneParts(epochMs, zone);
+  if (!p) return '';
+  const r = zoneParts(refMs, zone);
+  const sameDay = !!r && r.y === p.y && r.mo === p.mo && r.d === p.d;
+  return sameDay ? `${p.h}:${p.mi} ${p.abbr}` : `${p.mo}-${p.d} ${p.h}:${p.mi} ${p.abbr}`;
+}
+
+// The header clock's reading. `st` is snapshot.stack_time; `sinceMs` is how
+// long ago (performance.now) that snapshot arrived. Shows the Stack's time
+// advanced by the elapsed time, with its zone abbreviation; past `oldAfterMs`
+// it says the last snapshot is old. When the Stack's time is unavailable it
+// says so and shows no clock at all.
+function stackTimeReading(st, sinceMs, oldAfterMs) {
+  const unavailable = (why) => ({ available: false, time: 'Stack time unavailable', date: why, old: false });
+  if (!st || typeof st !== 'object') return unavailable('the snapshot carried no Stack time');
+  if (st.unavailable || !st.utc_iso || !st.local_iso || !st.zone) {
+    return unavailable(String(st.unavailable || 'the snapshot carried no Stack time'));
+  }
+  const base = Date.parse(st.utc_iso);
+  if (!Number.isFinite(base)) return unavailable('the Stack time in the snapshot could not be read');
+  const since = Math.max(0, Number(sinceMs) || 0);
+  const p = zoneParts(base + since, st.zone);
+  if (!p) return unavailable(`the zone ${st.zone} cannot be shown in this browser`);
+  const old = since > oldAfterMs;
+  let date = `${p.wd} ${p.d} ${p.mon} ${p.y} · STACK TIME`;
+  if (old) date += ` · LAST SNAPSHOT ${fmtAge(since / 1000)} OLD`;
+  return { available: true, time: `${p.h}:${p.mi}:${p.s} ${p.abbr}`, date: date.toUpperCase(), old };
+}
+
+// The page's zone for absolute times: the last good snapshot's Stack zone.
+// Before any snapshot has carried one, there is none: absolute times then
+// render as '—' (feed times as empty) and zone-less stamps give no age. No
+// stand-in zone, and never the browser's.
+function displayZone() {
+  return state.stackZone || null;
+}
+
+// The snapshot's own moment, in ms: the reference for every age on the page.
+function snapRefMs() {
+  return state.snapRefMs;
+}
+
+function fmtClock(epochSeconds) {
+  if (!epochSeconds) return '—';
+  return fmtZoned(epochSeconds * 1000, displayZone(), 'hms');
+}
+
+function fmtHM(epochMs) {
+  return fmtZoned(epochMs, displayZone(), 'hm');
+}
+
 function fmtFeedTime(epochMs) {
-  if (epochMs == null || !isFinite(epochMs)) return '';
-  const d = new Date(epochMs);
-  const now = new Date();
-  const sameDay = d.getFullYear() === now.getFullYear()
-    && d.getMonth() === now.getMonth()
-    && d.getDate() === now.getDate();
-  return sameDay ? fmtHM(epochMs) : `${d.toLocaleDateString('en-CA').slice(5)} ${fmtHM(epochMs)}`;
+  return fmtFeedTimeIn(epochMs, snapRefMs(), displayZone());
 }
 
 function fmtISO(epochMs) {
-  return `${new Date(epochMs).toLocaleDateString('en-CA')} ${new Date(epochMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`;
+  return fmtZoned(epochMs, displayZone(), 'iso');
 }
 
 function fmtRelTime(isoOrEpoch) {
-  if (isoOrEpoch == null) return '';
-  let t;
-  if (typeof isoOrEpoch === 'number') {
-    t = isoOrEpoch * (isoOrEpoch < 1e12 ? 1000 : 1);
-  } else {
-    t = Date.parse(isoOrEpoch);
-    if (isNaN(t)) return '';
-  }
-  const diff = Math.max(0, (Date.now() - t) / 1000);
-  if (diff < 60) return `${Math.round(diff)}s ago`;
-  if (diff < 3600) return `${Math.round(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.round(diff / 3600)}h ago`;
-  return `${Math.round(diff / 86400)}d ago`;
+  return relTime(parseStamp(isoOrEpoch, displayZone()), snapRefMs());
 }
 
 // ── Status vocab ─────────────────────────────────────────────────────────
@@ -329,6 +438,10 @@ const state = {
   toolsAnimated: false,
   upAnimated: false,
   lastPollAt: null,
+  // ── Stack time (2026-12-01) ──
+  stackClock: null,       // {st: snapshot.stack_time, recvPerf: performance.now() at receipt}
+  stackZone: null,        // last good stack_time.zone: the zone every absolute time is shown in
+  snapRefMs: null,        // snapshot.timestamp in ms: the reference for every "N ago"
   newRowUntil: new Map(), // event ts -> epoch ms until which it's "new"
   // ── v2 synthesized activity lanes ──
   // The server's watcher emits no TOOLS and no WATCHMAN events. Rather than
@@ -535,11 +648,30 @@ function animateCountUp(setter, target, duration = 1400) {
   requestAnimationFrame(step);
 }
 
-// ── Clock (local tick, independent of poll) ─────────────────────────────────
+// ── Clock: Sovereign Stack time, advanced between snapshots ────────────────
+// STACK_TIME_OLD_MS: set by the console-truth build, 2026-12-01. Why: between
+// snapshots the header advances the last snapshot's Stack time by elapsed
+// time, and past this it must say that reading is old. Measured from: a
+// healthy poll cycle is at most POLL_MS (3000) + POLL_FETCH_TIMEOUT_MS (5000)
+// = 8 s; 11 s is one such cycle plus 3 s of slack. When reached: the date
+// line adds "LAST SNAPSHOT Ns OLD" and the block gets `is-old`; the time
+// keeps advancing from the last snapshot and is never replaced by the
+// browser's clock.
+const STACK_TIME_OLD_MS = 11000;
+
 function tickClock() {
-  const now = new Date();
-  $('clock-time').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-  $('clock-date').textContent = now.toLocaleDateString([], { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+  const c = state.stackClock;
+  const r = c
+    ? stackTimeReading(c.st, performance.now() - c.recvPerf, STACK_TIME_OLD_MS)
+    : { available: false, time: 'Stack time unavailable', date: 'no snapshot received yet', old: false };
+  $('clock-time').textContent = r.time;
+  $('clock-date').textContent = r.date;
+  $('clock-date').title = r.date;
+  const block = $('clock-time').closest('.clock-block');
+  if (block) {
+    block.classList.toggle('is-unavailable', !r.available);
+    block.classList.toggle('is-old', !!r.old);
+  }
 }
 
 // A honk's identity for locally-scoped ACK hides: honk_id when present,
@@ -1031,7 +1163,14 @@ function renderActivity(snapshot) {
   if (!snapshot) return;
   if (!state.filtersBuilt) buildChips();
 
-  const nowMs = Date.now();
+  // Time windows (brush, timeline) are measured from the snapshot's own time,
+  // not the browser's clock (2026-12-01). With no snapshot time there is no
+  // window: NaN keeps every dot out rather than placing it by a guess.
+  const refMs = snapRefMs();
+  const nowMs = refMs != null ? refMs : NaN;
+  // The 2.5 s "new row" highlight is page motion keyed to Date.now() at
+  // receipt (poll); it is not a time shown to anyone.
+  const uiNowMs = Date.now();
   const q = state.query.trim().toLowerCase();
   const events = state.feed.map((ev) => ({
     ...ev,
@@ -1077,7 +1216,7 @@ function renderActivity(snapshot) {
   const DAY = 24 * 3600000;
   for (const ev of events) {
     const age = nowMs - ev.tsMs;
-    if (age < 0 || age > DAY) continue;
+    if (!(age >= 0 && age <= DAY)) continue;
     const frac = 1 - age / DAY;
     const lane = CHRONICLE_CATS.has(ev.catU) ? 8 : (ev.catU === 'COMMIT' ? 17 : 26);
     const slug = CAT_CLASS_SLUG[ev.catU] || 'unknown';
@@ -1113,7 +1252,7 @@ function renderActivity(snapshot) {
   } else {
     for (const ev of filtered) {
       const slug = CAT_CLASS_SLUG[ev.catU] || 'unknown';
-      const isNew = state.newRowUntil.has(ev.ts) && state.newRowUntil.get(ev.ts) > nowMs;
+      const isNew = state.newRowUntil.has(ev.ts) && state.newRowUntil.get(ev.ts) > uiNowMs;
       const row = el('li', 'feed-row bl-' + slug + (isNew ? ' is-new' : ''));
       const main = el('div', 'feed-main');
       main.append(
@@ -1195,10 +1334,12 @@ function renderChronicle(snapshot) {
       const entry = latest[key];
       if (!entry) continue;
       present++;
-      const t = Date.parse(entry.timestamp);
+      const t = parseStamp(entry.timestamp, displayZone());
       if (!isNaN(t) && (newestMs === null || t > newestMs)) newestMs = t;
     }
-    const age = newestMs === null ? null : fmtAge(Math.max(0, (Date.now() - newestMs) / 1000));
+    // Age from the snapshot's own time (2026-12-01), not the browser clock.
+    const ref = snapRefMs();
+    const age = newestMs === null || ref == null ? null : fmtAge(Math.max(0, (ref - newestMs) / 1000));
     note.textContent = `${present}/${LATEST_ORDER.length} by type` + (age ? ` · ${age} old` : '');
     note.className = 'panel-note' + (present ? '' : ' is-missing');
   }
@@ -1743,6 +1884,179 @@ function renderArrival(snapshot) {
   }
 }
 
+// ── WHAT IS RUNNING (version 2 console, 2026-12-02) ─────────────────────
+// From snapshot.running, built on the server: the verdict lines are the
+// server's plain words, and every time is the server's Stack-time reading
+// (`plain` carries the zone). Nothing here reads a clock. Agree is three
+// valued: true, false, or null ("cannot tell"), never folded.
+const RUNNING_WORD = { true: 'AGREE', false: 'DIFFER', null: 'CANNOT TELL' };
+
+function stackMomentText(m) {
+  if (!m || typeof m !== 'object') return null;
+  if (m.unavailable || !m.plain) return `Stack time unavailable (${m.unavailable || 'no reading'})`;
+  return m.plain;
+}
+
+function renderRunning(snapshot) {
+  const body = $('running-body');
+  const note = $('running-note');
+  if (!body) return;
+  const run = snapshot.running || null;
+  if (!run) {
+    panelUnavailable(body, note, 'running state not readable');
+    return;
+  }
+  const key = run.agree === true ? 'true' : run.agree === false ? 'false' : 'null';
+  if (note) {
+    note.textContent = RUNNING_WORD[key];
+    note.className = 'panel-note running-state is-' + (key === 'true' ? 'agree' : key === 'false' ? 'differ' : 'unknown');
+  }
+  body.replaceChildren();
+  // Its own short note, so a missing reading is never hidden by a difference.
+  if (run.complete === false) body.appendChild(el('div', 'run-incomplete', 'some readings are missing'));
+  for (const line of Array.isArray(run.verdict) ? run.verdict : []) {
+    body.appendChild(el('div', 'run-verdict', String(line)));
+  }
+  const rows = [];
+  const c = run.console || {};
+  const cStart = stackMomentText(c.process_started);
+  rows.push(['console', c.commit || 'unknown',
+    cStart ? `process started ${cStart}` : `process start unknown${c.process_started_reason ? ': ' + c.process_started_reason : ''}`]);
+  const s = run.stack || {};
+  if (s.reachable) {
+    const sStart = stackMomentText(s.service_started);
+    const bits = [];
+    if (s.version != null) bits.push(`version ${s.version}`);
+    bits.push(sStart ? `service started ${sStart}` : 'service start unknown');
+    rows.push(['stack', s.commit || 'unknown', bits.join(' · ')]);
+  } else {
+    rows.push(['stack', 'unknown', 'bridge heartbeat not readable']);
+  }
+  const d = run.disk || {};
+  rows.push(['disk', d.commit || 'unknown', d.dirty === true ? 'uncommitted changes to tracked files' : (d.reason || '')]);
+  for (const [who, commit, detail] of rows) {
+    const row = el('div', 'run-row');
+    row.append(el('span', 'run-who', who), el('span', 'run-commit', commit));
+    if (detail) row.appendChild(el('div', 'run-detail', detail));
+    body.appendChild(row);
+  }
+  if (run.not_covered) body.appendChild(el('div', 'run-foot', run.not_covered));
+}
+
+// ── GOVERNANCE, read-only (version 2 console, 2026-12-02) ───────────────
+// From snapshot.governance. Proposals arrive as metadata only (queue, age,
+// status, tool, target, claim-bearing): the server never sends a proposal's
+// words, its id or its author, so there is nothing here to act on and no
+// control that could. Policies arrive as id, title, date set and versions.
+// An absent source says so; it is never drawn as zero.
+function govLine(cls, text) {
+  return el('div', cls, text);
+}
+
+function renderGovernance(snapshot) {
+  const body = $('governance-body');
+  const note = $('governance-note');
+  if (!body) return;
+  const gov = snapshot.governance || null;
+  if (!gov) {
+    panelUnavailable(body, note, 'governance readers failed');
+    return;
+  }
+  const pr = gov.proposals || {};
+  const po = gov.policies || {};
+  const head = [];
+  if (pr.status === 'measured') head.push(`${pr.total_pending} waiting · ${pr.total_claim_bearing} claim-bearing`);
+  if (po.status === 'measured') head.push(`${po.active_count} policies`);
+  setPanelAge(note, gov, head.join(' · '));
+  body.replaceChildren();
+
+  body.appendChild(govLine('gov-sub', 'PROPOSALS WAITING'));
+  if (pr.status !== 'measured') {
+    body.appendChild(govLine('panel-missing', `source unavailable — ${pr.reason || 'proposal queues not readable'}`));
+  } else {
+    for (const q of pr.queues || []) {
+      const card = el('div', 'gov-queue');
+      if (q.status !== 'measured') {
+        card.append(govLine('gov-qhead', String(q.queue)), govLine('panel-missing', `unmeasured — ${q.reason || 'not readable'}`));
+        body.appendChild(card);
+        continue;
+      }
+      const bits = [`${q.pending} waiting`, `${q.pending_claim_bearing} claim-bearing`];
+      if (q.oldest_pending_age_seconds != null) bits.push(`oldest ${fmtAge(q.oldest_pending_age_seconds)}`);
+      card.appendChild(govLine('gov-qhead', `${q.queue} · ${bits.join(' · ')}`));
+      const statuses = Object.entries(q.by_status || {}).map(([k, v]) => `${k} ${v}`).join(' · ');
+      const files = `${q.files} files` + (q.unreadable ? ` · ${q.unreadable} unreadable` : '')
+        + (q.over_size_cap ? ` · ${q.over_size_cap} over the ${q.size_cap_bytes}-byte cap, not read` : '');
+      card.appendChild(govLine('gov-meta', statuses ? `${statuses} · ${files}` : files));
+      for (const r of q.rows || []) {
+        const row = el('div', 'gov-row');
+        const filed = r.filed_utc ? fmtZoned(parseStamp(r.filed_utc, displayZone()), displayZone(), 'iso') : 'no stamp';
+        row.append(
+          el('span', 'gov-age', r.age_seconds != null ? fmtAge(r.age_seconds) : '—'),
+          el('span', 'gov-tool', r.target && r.target !== r.tool ? `${r.tool} → ${r.target}` : String(r.tool || 'no tool')),
+          el('span', 'gov-kind', r.claim_bearing ? 'claim' : 'bookkeeping'),
+        );
+        row.title = `filed ${filed}`;
+        card.appendChild(row);
+      }
+      if (q.rows_truncated) card.appendChild(govLine('gov-meta', `${q.rows_shown} oldest of ${q.pending} shown`));
+      body.appendChild(card);
+    }
+  }
+
+  body.appendChild(govLine('gov-sub', 'STANDING POLICIES'));
+  if (po.status !== 'measured') {
+    body.appendChild(govLine('panel-missing', `source unavailable — ${po.reason || 'policy registry not readable'}`));
+    return;
+  }
+  if (!(po.active || []).length) body.appendChild(govLine('panel-empty', 'no active policy in the registry'));
+  for (const p of po.active || []) {
+    const row = el('div', 'gov-policy');
+    row.append(
+      govLine('gov-ptitle', String(p.title || '(no statement)')),
+      govLine('gov-meta', `${p.id} · set ${p.set_date} · ${p.versions} version${p.versions === 1 ? '' : 's'}`),
+    );
+    body.appendChild(row);
+  }
+  if (po.retired_count) body.appendChild(govLine('gov-meta', `${po.retired_count} retired, not listed`));
+}
+
+// ── SEATS, read-only (version 2 console, 2026-12-02) ────────────────────
+// From snapshot.seats: the bridge's seat registry by name, enabled, scope and
+// last seen. The server sends nothing a seat could act with,
+// and this panel has no control. An absent registry is said, never "0 seats".
+function renderSeats(snapshot) {
+  const body = $('seats-body');
+  const note = $('seats-note');
+  if (!body) return;
+  const section = snapshot.seats || null;
+  if (!section) {
+    panelUnavailable(body, note, 'seat reader failed');
+    return;
+  }
+  if (section.status !== 'measured') {
+    panelUnavailable(body, note, section.reason || 'seat registry not readable');
+    return;
+  }
+  setPanelAge(note, section, `${section.enabled_count} of ${section.count} enabled`);
+  body.replaceChildren();
+  const seats = section.seats || [];
+  if (!seats.length) body.appendChild(el('div', 'panel-empty', 'the registry names no seat'));
+  for (const s of seats) {
+    const row = el('div', 'seat-row');
+    row.append(
+      el('span', 'seat-name', String(s.name)),
+      el('span', 'seat-state ' + (s.enabled ? 'is-on' : 'is-off'), s.enabled ? 'enabled' : 'not enabled'),
+    );
+    const meta = [`scope ${(s.scope || []).join(', ') || 'none'}`];
+    meta.push(s.last_seen ? `last seen ${fmtRelTime(s.last_seen)}` : 'last seen not recorded');
+    row.appendChild(el('div', 'seat-meta', meta.join(' · ')));
+    body.appendChild(row);
+  }
+  if (section.seats_truncated) body.appendChild(el('div', 'seat-foot', `${seats.length} of ${section.count} listed`));
+  if (section.last_seen_note) body.appendChild(el('div', 'seat-foot', section.last_seen_note));
+}
+
 // ── LINEAGE (replaces the design's COMMS panel) ──────────────────────────
 const LINEAGE_LABEL = {
   to_arrival: 'TO ARRIVAL', breakthroughs: 'BREAKTHROUGH', to_self: 'TO SELF',
@@ -1789,7 +2103,10 @@ function renderLineage(snapshot) {
 // the watchman's sweep spool. Every synthesized event is tagged with its
 // origin in CAT_SOURCE so a reader clicking a row sees where it came from.
 function synthesizeEvents(snapshot) {
-  const nowTs = snapshot.timestamp != null ? snapshot.timestamp : (Date.now() / 1000);
+  // The snapshot's own moment; with none, nothing is synthesized rather than
+  // stamping rows with the browser's clock (2026-12-01).
+  if (snapshot.timestamp == null) return;
+  const nowTs = snapshot.timestamp;
   const added = [];
 
   // TOOLS is COALESCED, not appended. Every synth TOOLS event carries
@@ -2346,8 +2663,10 @@ function renderHqHeader(hp, why) {
   // checked_at marks the word stale (fail-closed on a bad timestamp).
   let stale = false;
   if (r === true || r === false) {
-    const t = Date.parse(hp.checked_at || '');
-    stale = !Number.isFinite(t) || (Date.now() - t) / 1000 > HQ_PROBE_STALE_S;
+    // Measured from the snapshot's own time (2026-12-01); no reference reads stale.
+    const t = parseStamp(hp.checked_at || '', displayZone());
+    const ref = snapRefMs();
+    stale = !Number.isFinite(t) || ref == null || (ref - t) / 1000 > HQ_PROBE_STALE_S;
     if (stale) dbWord += ' (stale)';
   }
   sub.textContent = `${dbWord} · ${hqLinkWord(hp)}`;
@@ -2370,13 +2689,16 @@ function renderHqComms(st) {
     return;
   }
   const parts = [];
+  // The owner's name comes from /hq/status (the owner's settings, version 2
+  // console, 2026-12-02); with none set the server says "the owner of this Stack".
+  const who = typeof st.owner === 'string' && st.owner ? st.owner : 'the owner';
   const at = typeof c.last_inbound_at === 'string' ? c.last_inbound_at : '';
   const hm = /^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/.exec(at);
   if (hm) {
     const ago = typeof c.last_inbound_age_s === 'number' ? ` (${fmtAge(c.last_inbound_age_s)} ago)` : '';
-    parts.push(`last text from Anthony: ${hm[1]}${ago}`);
+    parts.push(`last text from ${who}: ${hm[1]}${ago}`);
   } else {
-    parts.push('last text from Anthony: none in spool');
+    parts.push(`last text from ${who}: none in spool`);
   }
   const spoolAge = typeof c.spool_age_s === 'number' ? `, ${fmtAge(c.spool_age_s)} old` : '';
   const spoolBad = !c.spool_ok || c.spool_stale;
@@ -2649,12 +2971,34 @@ async function fetchJsonTimed(url, ms = POLL_FETCH_TIMEOUT_MS) {
   }
 }
 
+// While the tab is hidden the page does not poll (2026-12-01): no timer is
+// scheduled, and showing the tab polls at once. `pollTimer` is the one pending
+// timer, `pollInFlight` stops a second loop from starting while one runs.
+let pollTimer = null;
+let pollInFlight = false;
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (document.hidden) return;
+  pollTimer = setTimeout(poll, POLL_MS);
+}
+
 async function poll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  pollInFlight = true;
   const status = $('poll-status');
   const t0 = performance.now();
   try {
     const snapshot = await fetchJsonTimed('/snapshot.json');
     const rtt = performance.now() - t0;
+    // Stack time and the age reference come from this snapshot (2026-12-01).
+    const st = snapshot.stack_time === undefined ? null : snapshot.stack_time;
+    state.stackClock = { st, recvPerf: performance.now() };
+    if (st && !st.unavailable && typeof st.zone === 'string' && zoneParts(0, st.zone)) state.stackZone = st.zone;
+    state.snapRefMs = typeof snapshot.timestamp === 'number' ? snapshot.timestamp * 1000 : null;
+    tickClock();
     hq.status = await hqFetchStatus();
 
     state.latencyBuf.push(rtt);
@@ -2690,6 +3034,7 @@ async function poll() {
     state.lastSnapshot = snapshot;
 
     renderHeader(snapshot);
+    renderRunning(snapshot);
     renderIncident(snapshot);
     renderServices(snapshot);
     renderActivity(snapshot);
@@ -2701,13 +3046,15 @@ async function poll() {
     renderSpiral(snapshot);
     renderThreads(snapshot);
     renderOpenThreadsIndex(snapshot);
+    renderGovernance(snapshot);
     renderArrival(snapshot);
+    renderSeats(snapshot);
     renderLineage(snapshot);
     renderHqPanel(snapshot);
     renderAttentionStrip(snapshot);
 
     status.className = '';
-    status.textContent = `live · last poll ${fmtClock(Date.now() / 1000)} · polling /snapshot.json every 3s`;
+    status.textContent = `live · last snapshot ${fmtClock(snapshot.timestamp)} · polling /snapshot.json every 3s`;
     state.lastPollAt = Date.now();
   } catch (err) {
     status.className = 'is-err';
@@ -2718,6 +3065,8 @@ async function poll() {
     // The page's own rule: never keep a previous value beside UNREACHABLE.
     renderHqHeader(null);
     renderAttentionStrip(null);
+    // What is running is a claim about now: it does not outlive the poll.
+    if ($('running-body')) panelUnavailable($('running-body'), $('running-note'), 'console unreachable');
     hq.status = null;
     renderHqComms(null);
     hqSetActivityClass('unknown');
@@ -2725,8 +3074,31 @@ async function poll() {
     const hqNoteEl = $('hq-note');
     if (hqNoteEl) { hqNoteEl.textContent = 'console unreachable'; hqNoteEl.classList.add('is-muted'); }
   } finally {
-    setTimeout(poll, POLL_MS);
+    pollInFlight = false;
+    schedulePoll();
   }
+}
+
+// Hidden tab: stop polling, stop the header tick and pause CSS motion
+// (`data-tab-hidden` on the root, see style.css). Shown again: tick, and poll
+// at once unless a poll is already running; the header says the reading is
+// old until that poll lands.
+let clockTimer = null;
+
+function onVisibility() {
+  const root = document.documentElement;
+  if (document.hidden) {
+    root.setAttribute('data-tab-hidden', '1');
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    clearInterval(clockTimer);
+    clockTimer = null;
+    return;
+  }
+  root.removeAttribute('data-tab-hidden');
+  tickClock();
+  if (!clockTimer) clockTimer = setInterval(tickClock, 1000);
+  if (!pollInFlight) poll();
 }
 
 // ── Bridge heartbeat: now SERVER-SIDE ────────────────────────────────────
@@ -2801,5 +3173,11 @@ initViewportLock();
 initSearch();
 initBrush();
 tickClock();
-setInterval(tickClock, 1000);
+clockTimer = setInterval(tickClock, 1000);
+document.addEventListener('visibilitychange', onVisibility);
+if (document.hidden) {
+  document.documentElement.setAttribute('data-tab-hidden', '1');
+  clearInterval(clockTimer);
+  clockTimer = null;
+}
 poll();

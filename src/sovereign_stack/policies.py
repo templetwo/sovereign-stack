@@ -38,6 +38,10 @@ from pathlib import Path
 
 from mcp.types import Tool
 
+from .instants import stamp_key
+from .record_lock import append_only_ledger
+from .stack_time import record_stamp
+
 # ── Constants ──
 
 DEFAULT_POLICIES_PATH = Path.home() / ".sovereign" / "policies" / "policies.jsonl"
@@ -124,12 +128,65 @@ def _format_policy(record: dict) -> list[str]:
         f" — domain: {record.get('domain', '')}"
     ]
     lines.append(f"  {record.get('statement', '')}")
-    meta = f"  set by {record.get('set_by', '?')} · {record.get('timestamp', '')[:10]}"
+    meta = (
+        f"  set by {record.get('set_by', '?')} · {_local_date_named(record.get('timestamp', ''))}"
+    )
     refs = record.get("source_refs") or []
     if refs:
         meta += " · sources: " + ", ".join(f"{r.get('type')}:{r.get('ref')}" for r in refs)
     lines.append(meta)
     return lines
+
+
+# THE LENGTH OF A LAW'S TITLE AT A DOOR.
+#   Who set it: the runway build, 2026-12-01, under HQ's brief (it asks the
+#     doors for the newest law's title; no policy record has a title field, so
+#     the title is the statement's first clause).
+#   Why: a door names the law; current_policies() prints the whole text.
+#   Measured from: not measured on the live registry (this build may not read
+#     it); 100 characters is about one line of a door, the same order as the
+#     120-character marker preview beside it.
+#   When reached: the clause is cut at the last word boundary inside the bound,
+#     with an ellipsis.
+LAW_TITLE_CHARS = 100
+
+_TITLE_END_RE = re.compile(r"[.:\n]|\s[—–]\s")
+
+
+def _law_title(statement) -> str:
+    """A law's first clause (to the first period, colon, line break or
+    spaced dash), whitespace collapsed, bounded by LAW_TITLE_CHARS."""
+    text = statement if isinstance(statement, str) else ""
+    m = _TITLE_END_RE.search(text)
+    head = " ".join((text[: m.start()] if m and m.start() > 0 else text).split())
+    if not head:
+        return "(no statement)"
+    if len(head) <= LAW_TITLE_CHARS:
+        return head
+    cut = head[:LAW_TITLE_CHARS]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > 0 else cut).rstrip() + "…"
+
+
+def _local_date_named(stamp) -> str:
+    """_local_date followed by the zone it is in ("2026-12-02 America/New_York"),
+    so an answer showing a policy's day says whose calendar it is (review LT6,
+    2026-12-02). "date unreadable" stays as it is: no zone, nothing converted."""
+    from .stack_time import owner_zone_name
+
+    day = _local_date(stamp)
+    zone = owner_zone_name() if day != "date unreadable" else None
+    return f"{day} {zone}" if zone else day
+
+
+def _local_date(stamp) -> str:
+    """YYYY-MM-DD of a stored stamp in the owner's local time."""
+    from .instants import parse_stamp
+    from .stack_time import local_iso_of
+
+    moment = parse_stamp(stamp) if isinstance(stamp, str) else None
+    local = local_iso_of(moment) if moment is not None else None
+    return local[:10] if local else "date unreadable"
 
 
 # ── Registry ──
@@ -196,6 +253,27 @@ class PolicyRegistry:
         active = sum(1 for r in folded.values() if r.get("status") == "active")
         return f"Standing policies: {active} active — current_policies()"
 
+    def laws_line(self) -> str | None:
+        """The doors' one line about standing law (the runway, 2026-12-01):
+        boot_line()'s count, then the newest active law's title, its date in
+        the owner's local time and its id, and the call that reads them all.
+
+        "Newest" is the active policy whose latest record is newest as a
+        MOMENT (instants.stamp_key), never by text. None when the registry is
+        empty, exactly as boot_line()."""
+        line = self.boot_line()
+        if line is None:
+            return None
+        active = [r for r in self.fold().values() if r.get("status") == "active"]
+        if not active:
+            return line
+        newest = max(active, key=lambda r: stamp_key(r.get("timestamp")))
+        return (
+            f'{line} · newest law: "{_law_title(newest.get("statement"))}" '
+            f"({_local_date_named(newest.get('timestamp'))}, {newest.get('policy_id', '?')}); "
+            "current_policies() reads them all"
+        )
+
     def current_policies(self, domain: str | None = None, include_retired: bool = False) -> str:
         """
         Formatted view of standing policies. Reads ONLY policies.jsonl.
@@ -224,12 +302,12 @@ class PolicyRegistry:
 
         active = sorted(
             (r for r in scoped if r.get("status") == "active"),
-            key=lambda r: r.get("timestamp", ""),
+            key=lambda r: stamp_key(r.get("timestamp")),
             reverse=True,
         )
         retired = sorted(
             (r for r in scoped if r.get("status") != "active"),
-            key=lambda r: r.get("timestamp", ""),
+            key=lambda r: stamp_key(r.get("timestamp")),
             reverse=True,
         )
         shown = active + (retired if include_retired else [])
@@ -356,6 +434,17 @@ class PolicyRegistry:
         domain = (domain or "").strip()
         policy_id = (policy_id or "").strip() or None
 
+        # The fold, the id and the append are one critical section under the
+        # registry's write lock, shared with every other process (record_lock):
+        # two processes registering at once cannot take the same policy_id or
+        # both amend one version.
+        with append_only_ledger(self.policies_path):
+            return self._set_policy_locked(
+                statement, domain, status, set_by.strip(), by, refs, policy_id
+            )
+
+    def _set_policy_locked(self, statement, domain, status, set_by, by, refs, policy_id) -> dict:
+        """set_policy's body, run while the registry's write lock is held."""
         folded = self.fold()
         if policy_id is not None:
             previous = folded.get(policy_id)
@@ -385,11 +474,13 @@ class PolicyRegistry:
         record = {
             "policy_id": policy_id,
             "version": version,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            # The owner's local time with its offset (Local Time Law, part 3);
+            # the policy_id's date above stays the UTC date, as it always was.
+            "timestamp": record_stamp(datetime.now(timezone.utc)),
             "statement": statement,
             "domain": domain,
             "status": status,
-            "set_by": set_by.strip(),
+            "set_by": set_by,
             "by": by,
             "source_refs": refs,
         }
@@ -410,7 +501,9 @@ class PolicyRegistry:
     def _append(self, record: dict) -> None:
         """Append one ledger record. Directory created lazily, here only."""
         self.policies_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.policies_path, "a") as f:
+        # Re-entrant inside set_policy's lock; refuses a registry that is
+        # smaller than this process last left it, naming the file.
+        with append_only_ledger(self.policies_path), open(self.policies_path, "a") as f:
             f.write(json.dumps(record) + "\n")
 
 

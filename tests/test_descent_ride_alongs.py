@@ -50,8 +50,12 @@ def _aperture_rows(text: str) -> dict[str, str]:
 def test_the_foyer_no_longer_advertises_the_retired_arrive_delta(root):
     text = fx.run_door(root, "arrive", {})
     assert "arrive_delta" not in text
-    assert "where_did_i_leave_off() for the full inheritance" in text
-    assert "        my_toolkit() for tools." in text.splitlines()
+    # The Next lines were reworded by the runway (2026-12-01): they said
+    # "handoffs are consumed there", a mechanism retired 2026-08-31.
+    assert "where_did_i_leave_off() for the whole working state" in text
+    assert "        for you alone and hides it from nobody) · my_toolkit() for tools." in (
+        text.splitlines()
+    )
 
 
 # ── 2 ────────────────────────────────────────────────────────────────────────
@@ -66,9 +70,11 @@ def test_a_failed_lineage_count_degrades_instead_of_rendering_zero(root):
     as_of = text.split("━━━ AS OF ━━━", 1)[1].split("━━━", 1)[0]
     assert "lineage letter count unavailable" in as_of
     assert "Freshness: incomplete" in as_of
+    # The line's wording is the runway's (2026-12-01): it counts the letters
+    # this reader may read and points at arrive_lineage; the degrade is kept.
     assert (
-        "  Deferred to the full boot: lineage letters, count unavailable this call "
-        "(see AS OF) (where_did_i_leave_off)"
+        "  Lineage letters you may read: count unavailable this call (see AS OF); "
+        "arrive_lineage lists them."
     ) in text.splitlines()
     assert "0 lineage letters" not in text
 
@@ -76,8 +82,8 @@ def test_a_failed_lineage_count_degrades_instead_of_rendering_zero(root):
 def test_a_successful_lineage_count_keeps_its_wording(root):
     text = fx.run_door(root, "arrive", {})
     assert (
-        "  Deferred to the full boot: 1 lineage letters (where_did_i_leave_off)"
-        in text.splitlines()
+        "  Lineage letters you may read: 1 (your line: name yourself to see it, the house's "
+        '1); arrive_lineage lists them and opens any one with open="letter".' in text.splitlines()
     )
 
 

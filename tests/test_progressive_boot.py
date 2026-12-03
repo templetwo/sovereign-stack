@@ -86,9 +86,12 @@ class TestArriveThinBoot:
         assert "arrive_delta" not in text
 
     def test_defers_handoff_consumption(self):
-        # arrive is a preview; consuming handoffs happens in the deep boot.
+        # arrive is a preview; SIGNING handoffs happens in the deep boot (it
+        # said "consume" until the runway, 2026-12-01: the ledger of
+        # 2026-08-31 signs per reader and hides a handoff from nobody).
         text = _dispatch("arrive")
-        assert "consume" in text.lower()
+        assert "signs each" in text
+        assert "consume" not in text.lower()
 
     def test_is_thinner_than_deep_boot(self):
         # The whole point: arrive() omits the heavy preamble/voices block that

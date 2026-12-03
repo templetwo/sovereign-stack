@@ -88,6 +88,26 @@ CENSUS_48 = [
     "watch_status",
 ]
 
+# THE VERSION-2 RETIREMENT, 2026-12-02: the owner's ruling R4 as changed by
+# R31. Ten tools a count of the server's own call log over the 86 days to
+# 2026-12-01 found called never or at most twice. spiral_reflect, the eleventh
+# R4 named, stays (R31 B). Each is retired outright: none has a replacement.
+V2_TEN = [
+    "get_compaction_context",
+    "get_compaction_stats",
+    "get_growth_summary",
+    "get_inheritable_context",
+    "get_my_patterns",
+    "get_pending_experiments",
+    "get_unresolved_uncertainties",
+    "handoff_acted_on_records",
+    "post_fix_verify",
+    "recall_reflections",
+]
+# The second step (R4 A): the three message-board tools, as their own commit.
+V2_COMMS = ["comms_channels", "comms_get_acks", "comms_recall"]
+V2_RETIRED = V2_TEN + V2_COMMS
+
 # THE FOLD LIST AFTER THE 2026-09-06 REVIEW, which cut it from ten to five and
 # then added three back for a different reason.
 #
@@ -104,15 +124,16 @@ CENSUS_48 = [
 # outright and that stranded the management half of a SURVIVING feature —
 # post_fix_verify still creates watches, so a seat could open one and never
 # inspect or cancel it. Folded into post_fix_verify's new mode argument.
+#
+# REMOVED AGAIN 2026-12-02 (watch_status, watch_resample, watch_cancel):
+# post_fix_verify itself retired in version 2, so a fold into it would point a
+# caller at a refusal. They are outright retirements again.
 FOLDS = {
     "resolve_thread": "resolve_thread_by_id",
     "list_exchanges": "archive_exchange",
     "recall_exchange": "archive_exchange",
     "nape_honks": "signals_summary",
     "nape_honks_with_history": "signals_summary",
-    "watch_status": "post_fix_verify",
-    "watch_resample": "post_fix_verify",
-    "watch_cancel": "post_fix_verify",
 }
 
 
@@ -128,9 +149,10 @@ def _registered() -> set[str]:
 
 
 class TestTheCensusIsTheMapping:
-    def test_exactly_the_48_are_retired(self):
-        assert sorted(server.RETIRED_TOOLS) == sorted(CENSUS_48)
+    def test_exactly_the_48_and_the_version_2_names_are_retired(self):
+        assert sorted(server.RETIRED_TOOLS) == sorted(CENSUS_48 + V2_RETIRED)
         assert len(CENSUS_48) == 48
+        assert not set(CENSUS_48) & set(V2_RETIRED)
 
     # Tools registered AFTER the 2026-09-06 census. Named, not counted, so the
     # census arithmetic below stays the census's and an unnamed addition fails.
@@ -138,16 +160,25 @@ class TestTheCensusIsTheMapping:
 
     def test_the_surface_is_52(self):
         """100 registered (98 on main + the 2 ledger tools) - 48 = 52, at the
-        census; every tool added since is named in ADDED_SINCE_CENSUS."""
+        census; every tool added since is named in ADDED_SINCE_CENSUS, and
+        every tool retired since is named in V2_RETIRED."""
         added = self.ADDED_SINCE_CENSUS
         assert added <= _published()
         assert len(_registered() - added) == 100
-        assert len(_published() - added) == 52
+        assert len(_published() - added) == 52 - len(V2_RETIRED)
         assert _registered() - _published() == set(server.RETIRED_TOOLS)
+
+    def test_the_server_declares_40_after_the_ten_and_the_three(self):
+        """The published-tool counts for version 2: 53 at 1.23.0, 43 after
+        the ten (R4 as changed by R31), 40 after the three message-board tools.
+        Counted from list_tools itself."""
+        assert len(_published()) == 53 - len(V2_TEN) - len(V2_COMMS)
+        assert len(_published()) == 40
 
     def test_every_entry_carries_a_date_and_a_reason(self):
         for name, entry in server.RETIRED_TOOLS.items():
-            assert entry.date == "2026-09-06", name
+            expected = "2026-12-02" if name in V2_RETIRED else "2026-09-06"
+            assert entry.date == expected, name
             assert entry.reason.strip(), name
             assert entry.replacement is None or isinstance(entry.replacement, str), name
 
@@ -186,6 +217,46 @@ def test_retired_name_is_unpublished_and_the_call_errors(name):
     # NOT the generic fallthrough. A stale client must get a correction, not
     # "Unknown tool", which reads as a typo and hides that the name was real.
     assert "Unknown tool" not in message
+
+
+def _snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    """Every file under ``root`` with its size and mtime, to show nothing moved."""
+    return {
+        str(p.relative_to(root)): (p.stat().st_size, p.stat().st_mtime_ns)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+@pytest.mark.parametrize("name", V2_RETIRED)
+def test_a_version_2_name_answers_with_the_retirement_line_and_writes_nothing(name):
+    """The retirement test (2026-12-02): a call to each removed name returns the
+    retirement line and writes nothing. Through _dispatch_tool (the gate every
+    MCP call passes) and through handle_tool (the MCP entry itself).
+
+    "Writes nothing" is measured on the store a tool writes to, the isolated
+    root here: no file appears, changes or grows, and the spiral does not move.
+    Two writes are NOT the tool's and still happen for any call, refused or
+    not, as they do for the 2026-09-06 names: Nape's observation of the
+    refused call, and one line in the server's call log (tool name, seat,
+    outcome; no argument). conftest points both at their own scratch sinks.
+    """
+    assert name not in _published(), f"{name} is still on the published menu"
+    assert name in _registered(), f"{name}'s implementation was deleted"
+    with _isolated_server(f"v2-retired-{name}") as (srv, tmp_root):
+        before = _snapshot(tmp_root)
+        calls_before = srv.spiral_state.tool_call_count
+        for entry in (srv._dispatch_tool, srv.handle_tool):
+            with pytest.raises(ValueError) as exc:
+                asyncio.run(entry(name, {"made_up": "words"}))
+            message = str(exc.value)
+            assert message == server.retired_tool_error(name)
+            assert message.startswith(f"{name} was retired on 2026-12-02 (")
+            assert "It has no replacement." in message
+            assert "\n" not in message, "the retirement answer is one line"
+            assert "Unknown tool" not in message
+        assert _snapshot(tmp_root) == before, "a retired call wrote to the store"
+        assert srv.spiral_state.tool_call_count == calls_before
 
 
 @pytest.mark.parametrize("name", CENSUS_48)
@@ -237,12 +308,30 @@ def test_a_refused_call_does_not_advance_the_spiral():
 class TestTheDaemonPollsStay:
     """86% of all calls in the census were two daemon polls. They are not
     unused — they are the opposite — and they stay on this surface in this
-    release. Moving them to an internal surface is Phase 2."""
+    release. Moving them to an internal surface is Phase 2.
 
-    @pytest.mark.parametrize("name", ["comms_get_acks", "connectivity_status"])
+    CHANGED 2026-12-02 (version 2, R4 A): comms_get_acks retired with the other
+    two message-board tools. Its poll was a health check asking about digests
+    of a board retired on 2026-06-12; the ruling retires it once that check
+    stops (outside this repository). connectivity_status stays."""
+
+    @pytest.mark.parametrize("name", ["connectivity_status"])
     def test_still_published(self, name):
         assert name in _published()
         assert name not in server.RETIRED_TOOLS
+
+    def test_the_comms_poll_target_is_retired(self):
+        assert "comms_get_acks" not in _published()
+        assert server.RETIRED_TOOLS["comms_get_acks"].date == "2026-12-02"
+
+    @pytest.mark.parametrize("name", V2_COMMS)
+    def test_the_message_board_reason_is_true_of_each_tool(self, name):
+        """Only comms_get_acks was polled by a machine, so the shared reason
+        claims no poll; it says what is true of all three (HQ's correction,
+        2026-12-02)."""
+        message = server.retired_tool_error(name)
+        assert "the message board it served was retired on 2026-06-12" in message
+        assert "poll" not in message
 
 
 # ── the folds, exercised ────────────────────────────────────────────────────

@@ -506,6 +506,12 @@ input::placeholder { color: var(--text-faint); }
   line-height: 1.05;
 }
 .clock-date { font-size: 9.5px; letter-spacing: .18em; color: var(--text-faint); }
+/* Sovereign Stack time (2026-12-01): "Stack time unavailable" is words, not a
+   clock, so it is set smaller and without the glow; an old reading dims. */
+.clock-block.is-unavailable .clock-time { font-size: 13px; text-shadow: none; color: var(--text-dim); }
+.clock-block.is-unavailable .clock-dot { animation: none; background: var(--text-faint); box-shadow: none; }
+.clock-block.is-old .clock-time { color: var(--text-dim); }
+.clock-block.is-old .clock-date { color: var(--degraded, var(--text-faint)); }
 
 .theme-toggle {
   display: inline-flex; align-items: center; justify-content: center;
@@ -1056,6 +1062,12 @@ input::placeholder { color: var(--text-faint); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Hidden tab (2026-12-01): app.js sets data-tab-hidden while the tab is not
+   visible; every CSS animation pauses and resumes where it was when shown. */
+:root[data-tab-hidden="1"] *, :root[data-tab-hidden="1"] *::before, :root[data-tab-hidden="1"] *::after {
+  animation-play-state: paused !important;
 }
 
 @media (max-width: 620px) {
@@ -1705,3 +1717,61 @@ body.hq-focus .app.is-locked .col-center { height: auto; min-height: 0; }
 .panel-hq .panel-head .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* Text size buttons: compact, beside Focus (after the .btn rule, same weight + 1). */
 .panel-hq .panel-head .btn.hq-font-btn { min-width: 28px; padding-left: 6px; padding-right: 6px; font-variant-numeric: tabular-nums; }
+
+/* ── Version 2 console (2026-12-02): WHAT IS RUNNING ──────────────────────
+   Existing tokens only, no new motion. The state word in the head is text
+   first; colour only repeats it. */
+.running-body { display: flex; flex-direction: column; gap: 6px; }
+.run-verdict { font-size: 11px; line-height: 1.45; color: var(--text-primary); }
+.run-row { display: grid; grid-template-columns: 56px auto; column-gap: 8px; align-items: baseline; font-size: 10.5px; }
+.run-who { color: var(--text-faint); letter-spacing: .12em; text-transform: uppercase; font-size: 9.5px; }
+.run-commit { font-family: var(--font-mono); color: var(--text-primary); }
+.run-detail { grid-column: 2; color: var(--text-dim); font-size: 10px; overflow-wrap: anywhere; }
+.run-foot { font-size: 9.5px; color: var(--text-unknown); padding-top: 2px; }
+.run-incomplete { font-size: 10px; color: var(--degraded); letter-spacing: .04em; }
+.panel-note.running-state.is-agree { color: var(--up); }
+.panel-note.running-state.is-differ { color: var(--degraded); }
+.panel-note.running-state.is-unknown { color: var(--text-unknown); }
+
+/* ── Version 2 console (2026-12-02): GOVERNANCE, read-only ──────────────── */
+.governance-body { display: flex; flex-direction: column; gap: 6px; }
+.gov-sub { font-size: 9.5px; letter-spacing: .16em; color: var(--text-faint); padding-top: 4px; }
+.gov-queue { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border: 1px solid var(--border-hair); border-radius: var(--r); }
+.gov-qhead { font-size: 10.5px; color: var(--text-primary); overflow-wrap: anywhere; }
+.gov-meta { font-size: 9.5px; color: var(--text-dim); overflow-wrap: anywhere; }
+.gov-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; column-gap: 8px; font-size: 10px; align-items: baseline; }
+.gov-age { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.gov-tool { font-family: var(--font-mono); color: var(--text-primary); overflow-wrap: anywhere; }
+.gov-kind { color: var(--text-faint); font-size: 9.5px; }
+.gov-policy { display: flex; flex-direction: column; gap: 1px; padding: 3px 0; border-bottom: 1px solid var(--border-hair); }
+.gov-ptitle { font-size: 10.5px; color: var(--text-primary); }
+
+/* ── Version 2 console (2026-12-02): NARROW WINDOWS ─────────────────────────
+   Below 1020px the cockpit is already one column (14.3). Under 768px the
+   header follows: the stats wrap onto their own rows, search takes a full
+   row, and the moving ECG trace is dropped rather than squeezed. Nothing
+   here adds motion; the reduced-motion rule above still covers everything.
+   The 768 was asked for as "about 768 px" (2026-12-02): a common tablet-portrait
+   width, below which the header's single row was measured by nobody and is
+   assumed to overflow. Checked by these rules' text only; no browser ran. */
+@media (max-width: 767px) {
+  .topbar { gap: 10px; padding: 10px 12px; }
+  .ecg { display: none; }
+  .search-input { flex: 1 1 100%; min-width: 0; max-width: none; order: 5; }
+  .stats { flex-wrap: wrap; margin-left: 0; width: 100%; gap: 10px; row-gap: 8px; }
+  .stat-block + .stat-block { padding-left: 10px; }
+  .clock-block { align-items: flex-start; }
+  .cockpit { padding: 8px; }
+  .panel-head { row-gap: 4px; }
+  .run-row { grid-template-columns: 52px minmax(0, 1fr); }
+}
+
+/* ── Version 2 console (2026-12-02): SEATS, read-only ───────────────────── */
+.seats-body { display: flex; flex-direction: column; gap: 5px; }
+.seat-row { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--border-hair); }
+.seat-name { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-primary); overflow-wrap: anywhere; }
+.seat-state { font-size: 9.5px; letter-spacing: .08em; }
+.seat-state.is-on { color: var(--up); }
+.seat-state.is-off { color: var(--text-faint); }
+.seat-meta { flex-basis: 100%; font-size: 9.5px; color: var(--text-dim); overflow-wrap: anywhere; }
+.seat-foot { font-size: 9.5px; color: var(--text-unknown); }

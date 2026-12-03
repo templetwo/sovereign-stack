@@ -1,3 +1,4 @@
+> **Replaced.** This May 2026 game plan was replaced on 2026-10-22 by `docs/superpowers/specs/2026-10-21-next-phase-design.md` (its status line names it as this plan's successor; see its section 1 and item E4). Kept as history: nothing below this line was changed.
 # Sovereign Stack — Game Plan
 
 A framing of where the stack stands on 2026-05-18, what the next moves are, and what decisions Anthony needs to make before the next phase of work begins.

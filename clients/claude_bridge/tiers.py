@@ -14,11 +14,13 @@ Classification is FAIL-CLOSED three ways:
     classifies it into BASE_TOOLS. New capability never silently lands in
     the remote seat's base tier.
 
-Both sets are maintained to the live native registry: 53 published tools at
-v1.23.0 (measured 2026-11-11 with list_tools(); 4 destructive, 48 base, 1 held,
-0 unclassified). The sets also still classify the 48 tools retired on
-2026-09-06 (server.RETIRED_TOOLS), on purpose, so un-retiring one is a one-line
-edit. The table was first frozen from the 94-tool registry (v1.11.0,
+Both sets are maintained to the live native registry: 40 published tools after
+the version-2 retirement of 2026-12-02 (computed that day with list_tools()
+against these sets: 3 destructive, 36 base, 1 held, 0 unclassified; at v1.23.0,
+measured 2026-11-11, it was 53: 4, 48, 1, 0). BASE_TOOLS names no retired tool
+since 2026-12-02 (see the note above it); DESTRUCTIVE_TOOLS still names the
+retired tools it held, post_fix_verify among them, because it only adds a
+gate. The table was first frozen from the 94-tool registry (v1.11.0,
 2026-07-04) and has since been kept current as tools were added (record_catch /
 the_ground, then the call-first heartbeat boot tool). The classification is
 current; only prose lags.
@@ -39,11 +41,17 @@ Spec-category mapping (ratified 2026-07-04 build spec, item 6):
                          endpoints and the Door itself, which carry their
                          own human gates.
 
-Handoff-consuming side effect: where_did_i_leave_off CONSUMES unconsumed
-handoffs on read. To stop a remote Claude seat from silently eating handoffs
-addressed to whoever boots next at HQ, it is placed in the STEP-UP tier (a
-remote consume requires a human tap). Ordinary remote boots use the
-side-effect-free arrive_lineage, which is base tier.
+where_did_i_leave_off is in the STEP-UP tier (a remote call requires the
+owner's tap). HISTORY: it was placed here when the door CONSUMED handoffs on
+read (retired for every later reader). Since the signature ledger
+(2026-08-31) the door SIGNS each handoff it shows for its own reader and hides
+it from nobody; the tier stands for the reasons that remain (the door shows
+the whole working state and writes the signature ledger), and the reason text
+sent to a seat says so (corrected 2026-12-01, the runway; the tier itself is
+unchanged). Ordinary remote boots use arrive_lineage, which is base tier.
+Since the owner's ruling R6 (2026-12-01, built 2026-12-02) a connection whose
+own authorize the owner tapped is not asked again for this door; see
+APPROVED_CONNECTION_TOOLS below. The tier itself is unchanged.
 """
 
 from __future__ import annotations
@@ -65,10 +73,11 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "guardian_baseline",
         # protected drawer content
         "open_protected_record",
-        # side-effect: CONSUMES unconsumed handoffs on read. A remote claude.ai
-        # seat must not silently eat handoffs addressed to whoever boots next at
-        # HQ — require a step-up tap. Remote seats are steered to the
-        # side-effect-free arrive_lineage (base tier) for ordinary boots.
+        # The whole working state, and it SIGNS each handoff it shows for its
+        # reader (signature ledger, 2026-08-31; before that it consumed them,
+        # which is why it was placed here). Step-up tap on a remote seat.
+        # Remote seats are steered to arrive_lineage (base tier) for ordinary
+        # boots.
         "where_did_i_leave_off",
         # ARBITRARY OUTBOUND HTTP + PROCESS EXECUTION on this host. Red-team
         # finding F-02 (2026-08-10): this sat in BASE_TOOLS, between
@@ -79,104 +88,64 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         # binary. The tool itself now fails closed (see post_fix_tools.py:
         # probe capability gate); this demotion is the second layer, so a
         # remote seat must take an explicit step-up before it can even try.
+        # RETIRED on the server 2026-12-02 (version 2); kept HERE on purpose,
+        # because this set only adds a gate: if it is ever un-retired it must
+        # still step up.
         "post_fix_verify",
     }
 )
 
-# The remainder of the live registry at freeze time (94 - 12 = 82 tools).
+# The base tier: published tools a remote seat may call with a valid token.
+#
+# NO RETIRED NAME (Task 9 of October's plan 2, carried into version 2 by the
+# owner's ruling R3; built 2026-12-02). This set used to keep the 48 names
+# retired on 2026-09-06 so un-retiring one was a one-line edit; 39 of them sat
+# here, and the twelve version-2 retirements of 2026-12-02 joined them. All
+# 51 are gone: a base grant naming a tool the server refuses is a grant nobody
+# can exercise, and a reader of this list could not tell it from a live one. A
+# name that is not published never reaches this classification anyway
+# (mcp_native._known_tool refuses it first), so removing them changes no call.
+# Un-retiring a tool now means classifying it here again, which is the human
+# decision the drift guard asks for. tests/test_claude_bridge_tiers.py holds
+# this set to no retired name. (At the first freeze, 94 - 12 = 82 tools.)
+# The 2026-08-27 handoff_archaeology entry and its reason left with it.
+# DESTRUCTIVE_TOOLS still names retired tools on purpose: that set only adds
+# a gate.
 BASE_TOOLS: frozenset[str] = frozenset(
     {
-        "route",
-        "derive",
-        "scan_thresholds",
         "compass_check",
         "record_insight",
         "archive_exchange",
-        "recall_exchange",
-        "list_exchanges",
         "record_learning",
         "recall_insights",
         "check_mistakes",
         "record_open_thread",
-        "resolve_thread",
         "resolve_thread_by_id",
         "get_open_threads",
-        "get_inheritable_context",
         "handoff",
         "close_session",
         "arrive",
-        "arrive_delta",
         "arrive_lineage",
-        "ask_scribe",
         "spiral_status",
         "spiral_reflect",
         "spiral_inherit",
-        "comms_recall",
-        "comms_unread_bodies",
-        "comms_channels",
         "my_toolkit",
         "start_here",
-        "nape_observe",
-        "nape_honks",
         "nape_ack",
-        "record_prior_alignment",
-        "prior_alignment_summary",
-        "nape_honks_with_history",
         "nape_summary",
-        "comms_acknowledge",
-        "comms_get_acks",
         "thread_touch",
         "thread_get_touches",
-        "handoff_acted_on",
-        "handoff_acted_on_records",
-        # 2026-08-27: read-only archaeology over the same store its two
-        # siblings above already reach at BASE. Classified deliberately, per
-        # the drift guard: step-up here would put the WRITE path (`handoff`,
-        # BASE) at a lower bar than the READ path, which is not conservatism,
-        # it is inconsistency. Recovers 286 consumed handoffs that no tool
-        # could return; adds no capability the connector did not already have
-        # over this store.
-        "handoff_archaeology",
         "reflexive_surface",
         "prior_for_turn",
         "triage_threads",
-        "recall_reflections",
-        "reflection_ack",
-        "list_protected_thresholds",
-        "decline_protected_record",
-        "agent_reflect",
-        "mark_uncertainty",
-        "resolve_uncertainty",
-        "record_collaborative_insight",
-        "record_breakthrough",
-        "propose_experiment",
-        "complete_experiment",
-        "end_session_review",
-        "get_growth_summary",
-        "get_my_patterns",
-        "get_unresolved_uncertainties",
-        "get_pending_experiments",
-        "store_compaction_summary",
-        "get_compaction_context",
-        "get_compaction_stats",
-        "guardian_status",
-        "guardian_scan",
-        "guardian_alerts",
-        "guardian_audit",
-        "guardian_report",
-        "guardian_mcp_audit",
         "self_model",
-        "session_handoff",
         "context_retrieve",
         # "post_fix_verify" REMOVED from base 2026-08-10 (red-team F-02) —
         # it is now in DESTRUCTIVE_TOOLS above. Do not re-add: it executes
         # caller-supplied commands and HTTP requests on this host.
-        "watch_status",
         "connectivity_status",
-        "stack_write_check",
         "current_policies",
         "inspect_claim",
-        "link_threads",
         "season_review",
         # The Ground — catch ledger (2026-07-13). the_ground is read-only
         # aggregation (same shape as inspect_claim/season_review). record_catch
@@ -218,13 +187,43 @@ TIER_STEP_UP = "step_up"
 # back to the generic Door messaging in the refusal.
 STEP_UP_REASONS: dict[str, str] = {
     "where_did_i_leave_off": (
-        "This door CONSUMES the unconsumed handoffs addressed to whoever boots "
-        "next at HQ, so it needs Anthony's tap — a remote seat must not silently "
-        "eat handoffs meant for the next boot. For an ordinary arrival use "
-        "arrive_lineage (the calm door) or arrive (the foyer), which read without "
-        "consuming."
+        "This door shows the whole working state and signs each handoff it shows "
+        "for its own reader (signing hides a handoff from nobody), so on a remote "
+        "connector the owner approves it first. For an ordinary arrival use "
+        "arrive_lineage (the lineage door) or arrive (the foyer), which sign "
+        "nothing."
     ),
 }
+
+
+# THE TAP DROPPED FOR SEATS ALREADY APPROVED (the owner's ruling R6 of
+# 2026-12-01: no per-call approval tap on the full door for a seat he has
+# already approved; HQ's reading of 2026-12-02: per SEAT
+# NAME on an approved connection). These tools stay in the step-up tier
+# (classify() is unchanged, so the drift guard and every other caller see the
+# same tier), and the gate in mcp_native skips the per-call tap ONLY when the
+# calling token family carries the owner's own tap from its authorize
+# (oauth.family_owner_tapped on a live record) AND the call's source_instance
+# is, exactly, a name his own tap already approved for this tool on that same
+# family (oauth.family_seats). Any other call meets the same step_up_required
+# as before, word for word. One tool only: the full door.
+APPROVED_CONNECTION_TOOLS: frozenset[str] = frozenset({"where_did_i_leave_off"})
+assert APPROVED_CONNECTION_TOOLS <= DESTRUCTIVE_TOOLS, "waiver must name a step-up tool"
+
+
+def waived_for_approved_seat(
+    tool_name: str, owner_tapped: bool, seat, remembered_seats
+) -> bool:
+    """True iff this step-up tool needs no per-call tap for this caller: the
+    tool is the full door, the caller's family carries the owner's tap, and
+    `seat` is a string found EXACTLY among the names remembered on it."""
+    return (
+        owner_tapped is True
+        and tool_name in APPROVED_CONNECTION_TOOLS
+        and isinstance(seat, str)
+        and bool(seat)
+        and seat in tuple(remembered_seats or ())
+    )
 
 
 def step_up_reason(tool_name: str) -> str | None:

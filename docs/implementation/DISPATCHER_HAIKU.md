@@ -1,3 +1,4 @@
+> **Replaced.** This May 2026 dispatcher design was never built. On 2026-10-22 it was retired in favour of `docs/superpowers/specs/2026-10-21-next-phase-design.md` (section 3, non-goals; section 8, decision 4). Kept as history: nothing below this line was changed.
 # DISPATCHER_HAIKU
 
 Addendum to `DISPATCHER_REIMAGINE.md` (2026-05-15). Specifies the model swap, per-handler escalation logic, and cost recalibration that follow from running the dispatcher on Haiku 4.5 with optional Sonnet 4.6 deep-mode.

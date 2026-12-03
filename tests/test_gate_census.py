@@ -63,8 +63,9 @@ def _live_census() -> dict:
     base = Path.home() / ".sovereign"
     if not any(p.is_dir() for p in base.glob("*/pending_writes")):
         pytest.skip(
-            f"no live bridge queues under {base}; this assertion is about the "
-            "operator's real store and cannot be asked here"
+            f"no bridge queues under {base}; this assertion is about the "
+            "operator's real store, and since 2026-12-02 the suites point HOME "
+            "at a folder of their own and never read that store"
         )
     return measure_gate(NOW)
 
@@ -231,13 +232,16 @@ def test_needs_revision_terminal_warning_appears_only_when_nonzero():
             assert "needs_revision_is_terminal" not in entry
 
 
-def test_drain_names_the_human_gate(tmp_path):
+def test_drain_names_the_human_gate(tmp_path, owner_as_today):
     """HQ reviews; it does not approve, commit, or reject. The block must say so
     on its face -- a remote seat reading this must not conclude HQ can ratify.
 
     Runs anywhere: the prose is a constant, so it needs a discoverable queue and
     no live data at all."""
     d = measure_gate(NOW, root=_synthetic_root(tmp_path))["drain"]
+    # His values (owner_as_today): the name comes from the owner reader since
+    # the owner-everywhere build (2026-12-01); test_owner_everywhere.py holds
+    # the made-up owner and no owner.
     assert "Anthony only" in d["who"]
     assert "does not approve" in d["hq_role"]
 
@@ -282,7 +286,10 @@ def test_live_third_queue_is_not_invisible():
     base = Path.home() / ".sovereign"
     on_disk = {p.parent.name for p in base.glob("*/pending_writes") if p.is_dir()}
     if not on_disk:
-        pytest.skip("no live queues on this machine")
+        pytest.skip(
+            "no queues under the suite's HOME (the operator's real store is never "
+            "read from a test since 2026-12-02)"
+        )
     reported = set(measure_gate(NOW)["substrates"])
     assert on_disk <= reported, f"queues missing from census: {on_disk - reported}"
 

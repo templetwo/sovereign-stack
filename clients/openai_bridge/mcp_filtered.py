@@ -16,9 +16,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 # ── Test endpoint kill switch + expiry ───────────────────────────────────────
 
-_SSE_TEST_KILL_SWITCH = Path.home() / ".sovereign" / "openai_bridge" / "sse_test_disabled"
+_SSE_TEST_KILL_SWITCH = default_sovereign_root() / "openai_bridge" / "sse_test_disabled"
 _SSE_TEST_EXPIRY = datetime(2026, 5, 10, 2, 0, 0, tzinfo=timezone.utc)
 
 
@@ -29,9 +31,12 @@ def _sse_test_is_live() -> tuple[bool, str]:
         return False, f"Test endpoint expired at {_SSE_TEST_EXPIRY.isoformat()}"
     return True, "ok"
 
+from bridge_core.retired import retired_name_answer
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.types import TextContent
+
+from sovereign_stack.runway import static_guide_text
 
 from .interceptor import RING_1_TOOLS, RING_2_TOOLS, intercept, is_ring_3
 from .manifest import MANIFEST, manifest_text
@@ -46,7 +51,10 @@ logger = logging.getLogger(__name__)
 
 # ── Filtered MCP server ───────────────────────────────────────────────────────
 
-bridge_server = Server("sovereign-openai-bridge")
+# The guide as this server's MCP `instructions` (the runway, addendum 2,
+# 2026-12-01): read by the client in the initialize result, before any tool.
+# Text only; which tools this connector serves is unchanged.
+bridge_server = Server("sovereign-openai-bridge", instructions=static_guide_text())
 
 
 @bridge_server.list_tools()
@@ -73,6 +81,18 @@ async def handle_bridge_tool(name: str, arguments: dict):
             return await call_ring1_tool(name, arguments)
         # Falls through to Ring 2
 
+    # A name the server has RETIRED gets the server's own retirement text, in
+    # process, never by proxying it (door-matches-house build, 2026-12-01). It
+    # was the Ring-3 refusal below, which said nothing about why or what to use.
+    # Only names already refused as Ring 3 reach this: no routing changes.
+    if is_ring_3(name) and name != "self_model":
+        retired = retired_name_answer(
+            name, door="the OpenAI bridge", callable_here=RING_1_TOOLS | RING_2_TOOLS
+        )
+        if retired is not None:
+            logger.info("Retired-name call on /openai/sse: %s", name)
+            return [TextContent(type="text", text=retired)]
+
     # Defence in depth: block Ring 3 even if called by name
     if is_ring_3(name) and name != "self_model":
         logger.warning("Ring 3 call attempt on /openai/sse: %s", name)
@@ -84,12 +104,17 @@ async def handle_bridge_tool(name: str, arguments: dict):
             ),
         )]
 
-    # witness_boot — Phase 6 placeholder; return identity constraints inline
+    # witness_boot — Phase 6 placeholder; return identity constraints inline.
+    # Not PUBLISHED since 2026-12-01 (tool_adapter._NOT_WIRED_RING1); a call by
+    # name still gets this plain answer, headed by a line that says so.
     if name == "witness_boot":
         from .manifest import manifest_text
         return [TextContent(
             type="text",
             text=(
+                "witness_boot is not offered at the OpenAI bridge: it was never "
+                "implemented as a live tool. To arrive, call arrive_lineage or "
+                "where_did_i_leave_off.\n\n"
                 "WITNESS BOOT (Phase 6 — not yet implemented as a live tool)\n\n"
                 + manifest_text()
                 + "\n\n"

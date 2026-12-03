@@ -728,6 +728,8 @@ class TestByteIdentityNoLedgers:
         assert raw_line == golden
 
     def test_recall_insights_output_byte_identical(self):
+        # Empty protected list, as on a real root (an absent one warns).
+        (Path(self.tmpdir) / "protected.jsonl").touch()
         self.chronicle.record_insight(domain="bid", content="first entry", session_id="s1")
         self.chronicle.record_insight(domain="bid", content="second entry", session_id="s1")
         raw = [

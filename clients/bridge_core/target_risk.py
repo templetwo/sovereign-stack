@@ -195,27 +195,27 @@ def protected_ids(root: Path | str | None = None) -> set[str]:
     the records those ids point at. Verified 2026-08-28: keys are action, by,
     claim_id, designated_by, emotion, entry_timestamp, reason, stakes_archive_id,
     subject, timestamp.
+
+    ONE READER (2026-12-02, the version 2 build-out). The file is read by the
+    Stack's shared strict reader, `sovereign_stack.protected.load_protected`:
+    absent (lstat finds no entry) gives no ids; a list that cannot be read
+    whole (a dangling symlink, not a regular file, not UTF-8, a line that
+    does not parse or is not a designation) RAISES ProtectedLedgerUnreadable,
+    whose words name the file only as protected.jsonl under the chronicle
+    folder. Before, a bad line was skipped, so the designation on it was not
+    seen. Which ids count is unchanged: claim_id and stakes_archive_id of
+    every record on the list, unprotect records included, as before.
     """
+    from sovereign_stack.protected import load_protected
+
     base = _sovereign_root(root)
     p = base / "chronicle" / "protected.jsonl"
     ids: set[str] = set()
-    if not p.exists():
-        return ids
-    with open(p, errors="replace") as fh:  # raises on unreadable — intended
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if not isinstance(rec, dict):
-                continue
-            for k in ("claim_id", "stakes_archive_id"):
-                v = rec.get(k)
-                if isinstance(v, str) and v:
-                    ids.add(v)
+    for rec in load_protected(p):  # raises on a list it cannot read whole — intended
+        for k in ("claim_id", "stakes_archive_id"):
+            v = rec.get(k)
+            if isinstance(v, str) and v:
+                ids.add(v)
     return ids
 
 
@@ -374,8 +374,16 @@ def resolve_target(
 def target_escalation_reasons(
     tool_name: str, args: dict, root: Path | str | None = None
 ) -> list[str]:
-    """Reasons this proposal must be escalated to CRITICAL, or [] if none."""
-    res = resolve_target(tool_name, args, root)
+    """Reasons this proposal must be escalated to CRITICAL, or [] if none.
+
+    A protected list that cannot be read whole escalates, with the shared
+    refusal as the reason (it names the file, never a path)."""
+    from sovereign_stack.protected import ProtectedLedgerUnreadable
+
+    try:
+        res = resolve_target(tool_name, args, root)
+    except ProtectedLedgerUnreadable as exc:
+        return [str(exc)]
     return list(res.reasons) if res.escalates else []
 
 
@@ -383,8 +391,17 @@ def referential_errors(
     tool_name: str, args: dict, root: Path | str | None = None
 ) -> list[str]:
     """HARD validation errors. A target that does not exist is a factual defect,
-    not a risk judgement, so it is refused rather than merely escalated."""
-    res = resolve_target(tool_name, args, root)
+    not a risk judgement, so it is refused rather than merely escalated.
+
+    A protected list that cannot be read whole REFUSES too: the target cannot
+    be checked against it, and the error is the shared refusal (it names the
+    file, never a path)."""
+    from sovereign_stack.protected import ProtectedLedgerUnreadable
+
+    try:
+        res = resolve_target(tool_name, args, root)
+    except ProtectedLedgerUnreadable as exc:
+        return [f"referential check failed for {tool_name}: {exc}"]
     if res.status != TargetStatus.MISSING:
         return []
     return [

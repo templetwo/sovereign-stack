@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .instants import stamp_key
 from .live_store_guard import refuse_if_test_targets_live
 from .provenance import LIVED_VANTAGES
 
@@ -912,7 +913,7 @@ class NapeDaemon:
         ]
 
         # Newest first.
-        filtered.sort(key=lambda h: h.get("timestamp", ""), reverse=True)
+        filtered.sort(key=lambda h: stamp_key(h.get("timestamp")), reverse=True)
         return filtered[:limit]
 
     def _check_drift(self, recent_obs: list[dict]) -> list[dict]:
@@ -1518,10 +1519,11 @@ class NapeDaemon:
             return []
 
         # Check whether a record_learning call appeared after the earliest earlier error.
-        earliest_error_ts = min(e.get("timestamp", "") for e in earlier_errors)
+        # Compared as MOMENTS (instants.stamp_key), not as text.
+        earliest_error_ts = min(stamp_key(e.get("timestamp")) for e in earlier_errors)
         learning_after = any(
             obs.get("tool_name") == "record_learning"
-            and obs.get("timestamp", "") > earliest_error_ts
+            and stamp_key(obs.get("timestamp")) > earliest_error_ts
             for obs in preceding
         )
 

@@ -26,9 +26,9 @@ Nothing in the record could tell them apart. They were separable only by domain
 and timestamp, and only because their domains happened not to overlap — which is
 luck, not architecture.
 
-WHY THIS IS A HEARTBEAT SURFACE AND NOT A DOC. Anthony, 2026-08-28, on being
-shown the fix: "i agree with both but it must be visable at heartbeat." A
-convention is not enforceable and a fix nobody can see from the door is
+WHY THIS IS A HEARTBEAT SURFACE AND NOT A DOC. The owner's ruling of 2026-08-28,
+on being shown the fix: both parts were approved, on the condition that the
+result is visible at the heartbeat. A convention is not enforceable and a fix nobody can see from the door is
 indistinguishable from a fix nobody made — which is precisely how this house
 accumulated its backlog of written-but-unconnected repairs. So the door now
 reports the attribution RATE, measured from disk, rather than asserting that
@@ -45,6 +45,8 @@ import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from .instants import stamp_instant
 
 ATTRIBUTION_POLICY_VERSION = "attribution-v1"
 
@@ -82,7 +84,15 @@ def measure_attribution(now: datetime, root: Path | str | None = None) -> dict:
     if not insights_dir.is_dir():
         raise FileNotFoundError(f"no insights store at {insights_dir}")
 
-    cutoff = (now - timedelta(days=_RECENT_DAYS)).isoformat()
+    # MOMENTS, NOT TEXT (Local Time Law, 2026-12-02). Stored stamps come in
+    # several spellings (UTC "+00:00" and "Z", the owner's local time with its
+    # offset since part 3, zone-less); a text compare against a UTC cutoff put
+    # a local-time entry on the wrong side of the window and of the cutover.
+    # instants.stamp_instant reads each as its moment (unreadable = oldest).
+    cutoff = now - timedelta(days=_RECENT_DAYS)
+    if cutoff.tzinfo is None:
+        cutoff = stamp_instant(cutoff.isoformat())
+    available_since = stamp_instant(ATTRIBUTION_AVAILABLE_SINCE)
 
     # os.listdir raises on an unreadable directory. Path.glob swallows
     # PermissionError and yields nothing, which would report a locked store as a
@@ -127,10 +137,11 @@ def measure_attribution(now: datetime, root: Path | str | None = None) -> dict:
                     continue
                 if not isinstance(rec, dict):
                     continue
-                if str(rec.get("timestamp", "")) < cutoff:
+                written = stamp_instant(rec.get("timestamp"))
+                if written < cutoff:
                     continue
                 total += 1
-                if str(rec.get("timestamp", "")) >= ATTRIBUTION_AVAILABLE_SINCE:
+                if written >= available_since:
                     post_cutover += 1
                 named = False
                 for fld in _AUTHOR_FIELDS:

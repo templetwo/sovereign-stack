@@ -289,7 +289,10 @@ class TestDesignationGate:
         recs = _seed_records(mem)
         _archive_stakes(mem)  # stakes exist in the archive but nothing is designated
         [entry] = mem.recall_insights(domain="personal")
-        assert entry == recs["protected"]
+        # No list on disk: the read is bare but ANNOUNCED. The absent list
+        # stamps the derived `_protected_fold_state`; no coupling key appears.
+        assert entry["_protected_fold_state"] == "ledger-absent"
+        assert {k: v for k, v in entry.items() if k != "_protected_fold_state"} == recs["protected"]
         assert "_protected" not in entry
 
 
@@ -300,12 +303,15 @@ class TestNonProtectedUnchanged:
     def test_no_ledger_no_change(self, mem):
         recs = _seed_records(mem)
         result = mem.recall_insights(limit=50)
-        # No protected ledger -> every entry is the raw record, no derived keys.
+        # No protected ledger -> no COUPLING keys; the absent ledger announces
+        # itself through the derived `_protected_fold_state` and nothing else.
         for entry in result:
             assert "_protected" not in entry
             assert "_stakes" not in entry
-        assert recs["protected"] in result
-        assert recs["ordinary"] in result
+            assert entry["_protected_fold_state"] == "ledger-absent"
+        bare = [{k: v for k, v in e.items() if k != "_protected_fold_state"} for e in result]
+        assert recs["protected"] in bare
+        assert recs["ordinary"] in bare
 
 
 # ── Unit: the protected data layer in isolation ──────────────────────────────

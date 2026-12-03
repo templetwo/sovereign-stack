@@ -16,6 +16,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from sovereign_stack.authorship import NO_AUTHOR_GIVEN
 from sovereign_stack.memory import (
     _split_bundled_question,
     _generate_thread_id,
@@ -108,6 +109,8 @@ def resolve_token_thread(chronicle_root: Path, session_id: str) -> str:
         thread_id=target["thread_id"],
         resolution=TOKEN_RESOLUTION,
         session_id=session_id,
+        # Version 2, Task 11: this one-time script names no author.
+        no_author=NO_AUTHOR_GIVEN,
     )
 
 

@@ -414,17 +414,25 @@ class TestN1ProtectedTextNeverReachesListMode:
         out = _list_honks(root)
         assert out["signals"][0]["concern"] == sl.WITHHELD_CONCERN
         assert out["withheld_protected"] == 1
-        assert "protected_index_malformed" in out["error"]
+        # One reader (2026-12-02): the error is the Stack's shared refusal, which
+        # names the file, not this reader's old code word.
+        assert "line 1 does not parse" in out["error"]
+        assert "protected.jsonl under the chronicle folder" in out["error"]
 
     def test_an_oversized_index_is_refused_not_truncated(self, tmp_sovereign_root, monkeypatch):
         root = tmp_sovereign_root
         _guardian_ok(root)
         _designated_claim(root)
         _honk_about(root, None, "an ordinary unrelated concern")
-        monkeypatch.setattr(sl, "PROTECTED_INDEX_MAX_BYTES", 10)
+        from sovereign_stack import protected as protected_module
+
+        monkeypatch.setattr(protected_module, "PROTECTED_LIST_MAX_BYTES", 10)
         out = _list_honks(root)
         assert out["signals"][0]["concern"] == sl.WITHHELD_CONCERN
-        assert "protected_index_unbounded" in out["error"]
+        # One reader (2026-12-02): the error is the Stack's shared refusal, which
+        # names the file, not this reader's old code word.
+        assert "holds more than the read bound of 10 bytes" in out["error"]
+        assert "protected.jsonl under the chronicle folder" in out["error"]
 
     def test_an_absent_index_withholds_nothing_that_carries_provenance(self, tmp_sovereign_root):
         """SUPERSEDED IN FORM BY R4-ROUND R1, KEPT IN SUBSTANCE. Round 3 used an
@@ -1793,7 +1801,9 @@ class TestR2AnUninterpretableDesignationWithholdsEverything:
         out = _list_honks(root)
         assert SYNTHETIC_BODY not in json.dumps(out)
         assert out["signals"][0]["concern"] == sl.WITHHELD_CONCERN
-        assert "protected_index_malformed" in out["error"]
+        # One reader (2026-12-02): the error is the Stack's shared refusal, which
+        # names the file, not this reader's old code word.
+        assert "protected.jsonl under the chronicle folder" in out["error"]
         assert out["withheld_protected"] == 1
 
     def test_the_ack_response_is_gated_by_the_same_failure(self, tmp_sovereign_root):
@@ -1818,7 +1828,9 @@ class TestR2AnUninterpretableDesignationWithholdsEverything:
         finally:
             dc.reset_caller_seat(token)
         assert SYNTHETIC_BODY not in json.dumps(acked)
-        assert "protected_index_malformed" in acked["error"]
+        # One reader (2026-12-02): the error is the Stack's shared refusal, which
+        # names the file, not this reader's old code word.
+        assert "protected.jsonl under the chronicle folder" in acked["error"]
 
     def test_a_valid_designation_still_folds(self, tmp_sovereign_root):
         """POSITIVE CONTROL. The validator must not refuse the real thing —

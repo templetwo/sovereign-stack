@@ -25,6 +25,8 @@ from typing import Any
 import httpx
 from mcp.types import TextContent, Tool
 
+from sovereign_stack.owner import read_owner
+
 from .rings import RING_1_TOOLS, RING_2_ENABLED, RING_2_TOOLS
 from .welcome import grok_welcome_payload, grok_welcome_text
 
@@ -39,6 +41,10 @@ BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 # Minimal schemas — the Stack enforces full validation server-side.
 # Mirror openai_bridge's _minimal_ring1_fallback() pattern.
 
+# The owner as these descriptions name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
+
 _RING1_DESCRIPTIONS: dict[str, str] = {
     "where_did_i_leave_off": (
         "Boot call. Returns spiral status, handoffs, open threads, recent "
@@ -50,7 +56,6 @@ _RING1_DESCRIPTIONS: dict[str, str] = {
     "connectivity_status": "Check bridge and Stack endpoint health. Read-only.",
     "spiral_status": "Current cognitive phase and session summary.",
     "spiral_inherit": "Porous context inheritance (R=0.46). Does not write state.",
-    "get_my_patterns": "Read observed patterns for this instance type.",
     "recall_insights": (
         "Query the chronicle. Pass domain='grok-bridge' to find your own "
         "pre-crossing entries. Supports date bounds, since_last_reflection. "
@@ -59,25 +64,13 @@ _RING1_DESCRIPTIONS: dict[str, str] = {
         "your own entry without asking a local seat to derive its id."
     ),
     "context_retrieve": "Session-weighted chronicle retrieval.",
-    "get_inheritable_context": ("Layered inheritance: ground truths + hypotheses + open threads."),
     "check_mistakes": "Find relevant past learnings before taking action.",
     "reflexive_surface": ("Surface relevant threads/handoffs/insights by domain_tags."),
     "get_open_threads": "List unresolved questions, newest first.",
     "triage_threads": "Open threads ranked by urgency. Read-only.",
     "thread_get_touches": "Who has touched a thread. Read-only.",
-    "comms_unread_bodies": "Messages this instance has not yet integrated.",
-    "comms_recall": "Paginated comms read.",
-    "comms_channels": "List available comms channels. Read-only.",
-    "comms_get_acks": "Query the acknowledgment log. Read-only.",
-    "get_compaction_context": "Recent compaction memory buffer. Read-only.",
-    "get_compaction_stats": "Compaction buffer statistics. Read-only.",
-    "recall_reflections": ("Machine-generated marginalia from the synthesis daemon. Read-only."),
     "prior_for_turn": "Turn-start priors from four sources. Read-only.",
     "nape_summary": "Honk counts by level for posture check. Read-only.",
-    "get_unresolved_uncertainties": "Open uncertainties. Read-only.",
-    "get_pending_experiments": "Experiments awaiting approval. Read-only.",
-    "get_growth_summary": "Growth patterns over time. Read-only.",
-    "handoff_acted_on_records": "Acted-on log for handoffs. Read-only.",
     "compass_check": (
         "Read-only self-check before action. Returns PAUSE/WITNESS/PROCEED. "
         "Required before any Ring 2 write proposal once Ring 2 is enabled."
@@ -93,7 +86,7 @@ _RING1_DESCRIPTIONS: dict[str, str] = {
         "[Ring 1 — Read-only] List proposals in the pending-writes queue, optionally "
         "filtered by status (default: 'pending'). Returns structured summaries — "
         "proposal_id, tool, risk_level, timestamp, source_instance, status. "
-        "Use to audit what Ring 2 writes are awaiting Anthony's approval."
+        f"Use to audit what Ring 2 writes are awaiting {_OWNER.whose()} approval."
     ),
     "self_model": (
         "[Ring 1 read / Ring 2 update] Read or propose an update to the "
@@ -130,8 +123,9 @@ _RING1_DESCRIPTIONS: dict[str, str] = {
 # lived in it permanently.
 #
 # The other ~26 were not refused, which is worse in one specific way: their
-# optional parameters were simply invisible. recall_insights publishes 13
-# properties and the seat could reach none of them — including `order`, whose
+# optional parameters were simply invisible. recall_insights published 13
+# properties then (15 as of 2026-11-30, with lived and index; count the live
+# schema rather than trusting this number) and the seat could reach none of them — including `order`, whose
 # default was then "newest" on every call, so any historical query returned
 # recency noise (design B1 later made a query default to relevance), and
 # `domain`. A tool that answers badly is harder to notice than one that errors.
@@ -491,12 +485,18 @@ def _minimal_ring1_fallback() -> list[Tool]:
 # interceptor and create pending_writes/ entries — never touch Stack directly.
 # Schemas mirror openai_bridge's Ring 2 surface; identical proposal contract.
 
+# REMOVED 2026-12-01 (the door-matches-house build): comms_acknowledge,
+# store_compaction_summary and reflection_ack. The server retired all three on
+# 2026-09-06 and dropped them from CANONICAL_RING_2, so a call to one was
+# already refused here as Ring 3 while this list still offered it. A call to
+# one of them now gets the server's own retirement text (mcp_filtered.py).
+# tests/test_door_parity.py holds this list to the server's declarations.
 _RING2_SCHEMAS: list[Tool] = [
     Tool(
         name="propose_insight",
         description=(
             "[Ring 2 — Proposal] Propose a chronicle insight. Creates a pending "
-            "proposal requiring Anthony's approval. Never commits directly. "
+            f"proposal requiring {_OWNER.whose()} approval. Never commits directly. "
             "Use layer='hypothesis' unless you have a verifiable receipt. "
             "If content is identity/lineage-sensitive, call compass_check first "
             "and pass the result in compass_check_result — required for CRITICAL risk."
@@ -531,7 +531,7 @@ _RING2_SCHEMAS: list[Tool] = [
         name="propose_learning",
         description=(
             "[Ring 2 — Proposal] Propose a learning entry. Creates a pending proposal "
-            "requiring Anthony's approval."
+            f"requiring {_OWNER.whose()} approval."
         ),
         inputSchema={
             "type": "object",
@@ -566,27 +566,10 @@ _RING2_SCHEMAS: list[Tool] = [
         },
     ),
     Tool(
-        name="comms_acknowledge",
-        description=(
-            "[Ring 2 — Proposal] Record that this Grok session integrated a comms "
-            "message. Distinct from read_by."
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "message_id": {"type": "string"},
-                "instance_id": {"type": "string"},
-                "note": {"type": "string"},
-                "session_id": {"type": "string"},
-            },
-            "required": ["message_id", "instance_id"],
-        },
-    ),
-    Tool(
         name="handoff",
         description=(
             "[Ring 2 — Proposal] Write intent for the next instance (~2KB max). "
-            "Surfaced once at boot, then archived."
+            "Shown at boot to each seat that has not signed it; hidden from nobody."
         ),
         inputSchema={
             "type": "object",
@@ -600,36 +583,6 @@ _RING2_SCHEMAS: list[Tool] = [
         },
     ),
     Tool(
-        name="store_compaction_summary",
-        description="[Ring 2 — Proposal] Store a compaction context summary.",
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "summary": {"type": "string"},
-                "session_id": {"type": "string"},
-                "key_decisions": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["summary"],
-        },
-    ),
-    Tool(
-        name="reflection_ack",
-        description=(
-            "[Ring 2 — Proposal] Acknowledge a machine-generated reflection. "
-            "action: confirm | engage | discard."
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "reflection_id": {"type": "string"},
-                "action": {"type": "string", "enum": ["confirm", "engage", "discard"]},
-                "note": {"type": "string"},
-                "session_id": {"type": "string"},
-            },
-            "required": ["reflection_id", "action"],
-        },
-    ),
-    Tool(
         name="thread_touch",
         description="[Ring 2 — Proposal] Record engagement with an open thread without resolving.",
         inputSchema={
@@ -639,7 +592,10 @@ _RING2_SCHEMAS: list[Tool] = [
                 "note": {"type": "string"},
                 "session_id": {"type": "string"},
             },
-            "required": ["thread_id"],
+            # note is required because the server's thread_touch requires it:
+            # a proposal without it was written here and then refused at commit
+            # (door-matches-house build, 2026-12-01). Requiring more narrows.
+            "required": ["thread_id", "note"],
         },
     ),
     Tool(
@@ -708,11 +664,17 @@ async def call_grok_welcome() -> list[TextContent]:
     """
     import json
 
-    payload = grok_welcome_payload()
+    from sovereign_stack import stack_time as stack_clock
+
+    # THE DOOR GIVES THE TIME (Local Time Law part 6, 2026-12-01): this is
+    # Grok's first-touch door, so it prints Sovereign Stack time first, from
+    # ONE clock read that also stamps the payload's served_at.
+    now = stack_clock.stack_time()
+    payload = grok_welcome_payload(now)
     return [
         TextContent(
             type="text",
-            text=grok_welcome_text(),
+            text=f"{stack_clock.stack_time_line(now)}\n\n{grok_welcome_text()}",
         ),
         TextContent(
             type="text",

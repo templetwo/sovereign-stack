@@ -59,9 +59,9 @@ class TestBootLine:
         blob = "\n".join(lines)
         # The drawer is announced (existence + scheme), gracefully empty.
         assert "PROTECTED RECORDS" in blob
-        assert "drawer is empty" in blob
+        assert "names no protected record" in blob
         # No leak possible (nothing designated), and no count > 0 implied.
-        assert "0 protected" not in blob  # phrased as "empty", not "0 ... exist"
+        assert "0 protected" not in blob  # phrased as "names no", not "0 ..."
 
     def test_present_record_announces_count_and_scheme_no_card(self, mem):
         _protect(mem)
@@ -70,8 +70,8 @@ class TestBootLine:
         # Announces existence + count + scheme + how to open.
         assert "PROTECTED RECORDS" in blob
         assert "1 protected record" in blob
-        assert "subject/emotion/datetime" in blob
-        assert "consent" in blob.lower()
+        assert "only together with its stakes" in blob
+        assert "nothing here asks you to act" in blob.lower()
         # CRITICAL: no card (the specific subject/emotion) and no content.
         assert SECRET_SUBJECT not in blob
         assert SECRET_EMOTION not in blob
@@ -115,4 +115,4 @@ class TestBootLine:
         # A chronicle root with no protected ledger at all -> empty drawer.
         lines = protected_boot_line(tmp_path / "chronicle")
         assert any("PROTECTED RECORDS" in line for line in lines)
-        assert any("empty" in line for line in lines)
+        assert any("names no protected record" in line for line in lines)

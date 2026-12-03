@@ -41,9 +41,13 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from . import store_identity
+from .instants import stamp_key
 from .live_store_guard import refuse_if_test_targets_live
+from .record_lock import append_only_ledger
+from .stack_time import record_stamp
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
@@ -483,6 +487,100 @@ def hash_file_bounded(path: Path) -> str:
     return _run_bounded(_hash, READ_TIMEOUT_SECONDS + 0.5)  # type: ignore[return-value]
 
 
+# The outer wall clock's margin over the inner read deadline in
+# hash_file_stamps_bounded. WHO: copied on 2026-12-02 (version 2, Task 10)
+# from hash_file_bounded's own `READ_TIMEOUT_SECONDS + 0.5`, which carries no
+# comment and dates from the 2026-07-10 freeze fix. WHY: the outer bound must
+# sit a little past the inner deadline, so that a read that is progressing
+# stops on the inner deadline with its own message, and only a read that never
+# progresses at all (an open() blocked on materialization) is cut off by the
+# outer one. MEASURED FROM: nothing; it was not measured, here or (as far as
+# the code says) where it was copied from. WHEN REACHED: _run_bounded raises
+# BoundedIOError, and verify_receipt_at_write stamps the receipt "attested"
+# with unverified_reason "file could not be hashed (...)", never "verified".
+HASH_OUTER_MARGIN_SECONDS = 0.5
+
+
+class FileStamps(NamedTuple):
+    """What one bounded read of a file establishes (version 2, Task 10).
+
+    sha256: the digest of the bytes read. byte_len: how many bytes were read.
+    git_blob: sha1 over ``b"blob <len>\\0" + bytes``, the id git gives the
+    same bytes (``git hash-object --no-filters``), or None when the length the
+    file reported at open is not the length that was read (it changed under
+    the read, so no header written up front can be right).
+    """
+
+    sha256: str
+    byte_len: int
+    git_blob: str | None
+
+
+def hash_file_stamps_bounded(path: Path) -> FileStamps:
+    """
+    sha256, byte length and git blob id of a regular file, in ONE read.
+
+    One read, not three: a second pass would let the file change between the
+    digest and the stamps, and the stamps would then describe other bytes than
+    the digest does. The same two bounds as hash_file_bounded (the inner
+    deadline and the outer wall clock) and the same assumptions: the caller
+    has already cleared the path with classify_file_target.
+
+    The blob header needs the length before the bytes, so it is taken from
+    fstat on the open handle; if the bytes read do not add up to it, git_blob
+    is None rather than a wrong id.
+
+    Raises:
+        BoundedIOError: the read did not complete inside the budget.
+        OSError: the file could not be opened or read.
+    """
+
+    def _hash() -> FileStamps:
+        digest = hashlib.sha256()
+        deadline = time.monotonic() + READ_TIMEOUT_SECONDS
+        with open(path, "rb") as handle:
+            announced = os.fstat(handle.fileno()).st_size
+            # sha1 is git's object id, used here only to NAME bytes as git
+            # names them, never as a security check (sha256 above is that).
+            blob = hashlib.sha1(b"blob %d\x00" % announced, usedforsecurity=False)
+            read = 0
+            while True:
+                chunk = handle.read(_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                blob.update(chunk)
+                read += len(chunk)
+                if time.monotonic() > deadline:
+                    raise BoundedIOError(f"read did not complete within {READ_TIMEOUT_SECONDS:g}s")
+        return FileStamps(digest.hexdigest(), read, blob.hexdigest() if read == announced else None)
+
+    return _run_bounded(_hash, READ_TIMEOUT_SECONDS + HASH_OUTER_MARGIN_SECONDS)  # type: ignore[return-value]
+
+
+def in_git_repository(path: Path) -> bool:
+    """
+    True when ``path`` sits inside a git repository: some folder from its own
+    up to the filesystem root holds an entry named ``.git``, a directory (an
+    ordinary clone) or a file (a worktree or a submodule). No git is run.
+
+    The walk is as long as the path is deep and no longer; it stats one name
+    per folder. It runs under the stat wall clock (STAT_TIMEOUT_SECONDS, set
+    for the 2026-07-10 freeze: a stat on a wedged mount never answers), and a
+    walk that does not finish raises BoundedIOError, which the caller reports
+    in the receipt rather than guessing.
+
+    Raises:
+        BoundedIOError: the walk did not finish inside the stat budget.
+    """
+
+    def _walk() -> bool:
+        start = Path(os.path.abspath(path))
+        return any(os.path.lexists(folder / ".git") for folder in start.parents)
+
+    return bool(_run_bounded(_walk, STAT_TIMEOUT_SECONDS))
+
+
 def file_mtime_bounded(path: Path) -> float:
     """
     A file's modification time (epoch seconds) under the stat wall clock.
@@ -898,6 +996,7 @@ def verify_receipt_at_write(
 
     unverified_reason: str | None = None
     stored_ref: str | None = None
+    file_stamps: FileStamps | None = None
 
     if kind == "archive":
         verdict = verify_archive_ref(ref, chronicle_root)
@@ -930,14 +1029,14 @@ def verify_receipt_at_write(
             if hazard is not None:
                 raise ReceiptError(f"{name}: {hazard}")
             try:
-                recomputed = hash_file_bounded(path)
+                file_stamps = hash_file_stamps_bounded(path)
             except BoundedIOError as exc:
                 stamp = "attested"
                 unverified_reason = f"file could not be hashed ({exc})"
             except OSError as exc:
                 raise ReceiptError(f"{name}: dangling — file is unreadable ({exc})") from exc
             else:
-                stamp = "verified" if recomputed == receipt["sha256"] else "mismatch"
+                stamp = "verified" if file_stamps.sha256 == receipt["sha256"] else "mismatch"
     elif kind == "claim":
         try:
             resolve_claim(ref, chronicle_root)
@@ -957,6 +1056,28 @@ def verify_receipt_at_write(
     stamped["checked_at_write"] = stamp
     if unverified_reason is not None:
         stamped["unverified_reason"] = unverified_reason
+    # FILE RECEIPTS THAT CAN STILL BE CHECKED (version 2, Task 10). On a
+    # verified file receipt only: the length and, inside a git repository, the
+    # git blob id of the bytes the receipt vouched for, so a file that later
+    # changes can still be told from one that was never what the receipt said
+    # (git can find the blob in history; the length tells a grown file from a
+    # replaced one). Server stamps, like checked_at_write: neither key is in
+    # _RECEIPT_ALLOWED_KEYS, so a caller cannot send one. A mismatch gets
+    # neither: the bytes read are not the receipt's.
+    if stamp == "verified" and file_stamps is not None:
+        stamped["byte_len"] = file_stamps.byte_len
+        try:
+            in_repo = in_git_repository(path)
+        except BoundedIOError:
+            stamped["git_blob_unknown"] = (
+                f"could not tell within {STAT_TIMEOUT_SECONDS:g}s whether the file "
+                "sits in a git repository"
+            )
+        else:
+            if in_repo and file_stamps.git_blob is not None:
+                stamped["git_blob"] = file_stamps.git_blob
+            elif in_repo:
+                stamped["git_blob_unknown"] = "the file changed size while it was read"
     return stamped
 
 
@@ -1158,6 +1279,86 @@ def load_supersessions(ledger_path: Path) -> list[dict]:
     return list(_iter_jsonl(Path(ledger_path)))
 
 
+# Universal-newline line split, the same lines a text-mode open() yields
+# (descent._require_ledgers splits the same way), done on BYTES so one line
+# that is not UTF-8 is counted on its own instead of failing the whole read.
+_LEDGER_LINE_SPLIT = re.compile(rb"\r\n|\r|\n")
+
+
+class SupersessionLedgerRead:
+    """What one read of the supersession ledger found, with its condition.
+
+    records          every object line, in file order, exactly the list
+                     load_supersessions returns for a file it can read (so a
+                     clean ledger folds byte-for-byte as before);
+    present          the ledger path exists;
+    unreadable_lines non-blank lines that are not a ledger record the fold can
+                     use: not UTF-8, not JSON, not an object, or an object
+                     with an unknown action or a non-text superseded_id
+                     (fold_supersessions drops those in silence);
+    read_error       set when the path exists and could not be read at all
+                     (a directory, no permission): every record it holds is
+                     unseen, so the line count is unknown.
+    """
+
+    __slots__ = ("records", "present", "unreadable_lines", "read_error")
+
+    def __init__(self, records, present, unreadable_lines, read_error):
+        self.records = records
+        self.present = present
+        self.unreadable_lines = unreadable_lines
+        self.read_error = read_error
+
+    @property
+    def damaged(self) -> bool:
+        return self.present and (self.unreadable_lines > 0 or self.read_error is not None)
+
+
+def read_supersession_ledger(ledger_path: Path) -> SupersessionLedgerRead:
+    """
+    Read the ledger the way load_supersessions does, and say what was lost.
+
+    load_supersessions skips an unreadable line in silence and returns [] for
+    a file it cannot open, so a damaged ledger reads exactly like a clean one
+    that retired less. This reader returns the same records and COUNTS what
+    it could not use. It never raises for the file's content or access.
+    """
+    path = Path(ledger_path)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return SupersessionLedgerRead([], False, 0, None)
+    except OSError as exc:
+        present = os.path.lexists(path)
+        return SupersessionLedgerRead(
+            [], present, 0, f"{type(exc).__name__}: {exc}" if present else None
+        )
+    records: list[dict] = []
+    unreadable = 0
+    for raw in _LEDGER_LINE_SPLIT.split(data):
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            unreadable += 1
+            continue
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            unreadable += 1
+            continue
+        if not isinstance(obj, dict):
+            unreadable += 1
+            continue
+        records.append(obj)
+        if obj.get("action") not in SUPERSESSION_ACTIONS or not isinstance(
+            obj.get("superseded_id"), str
+        ):
+            unreadable += 1
+    return SupersessionLedgerRead(records, True, unreadable, None)
+
+
 def build_supersession_record(
     *,
     action: str,
@@ -1206,7 +1407,7 @@ def build_supersession_record(
     predecessor = predecessor or {}
     return {
         "action": action,
-        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp or record_stamp(datetime.now(timezone.utc)),  # owner local time
         "superseded_id": superseded_id,
         "successor_id": successor_id,
         "carry_forward_summary": carry_forward_summary,
@@ -1233,7 +1434,14 @@ def append_supersession(ledger_path: Path, record: dict) -> dict:
         raise SupersessionError(f"superseded_id must be a full 64-hex claim id, got {sid!r}")
     path = Path(ledger_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with chronicle_write_lock(), open(path, "a", encoding="utf-8") as f:
+    # The ledger's write lock is shared with every other process (record_lock);
+    # a leaf, so it may sit inside record_insight's shard lock. A ledger smaller
+    # than this process last left it is refused, naming the file.
+    with (
+        chronicle_write_lock(),
+        append_only_ledger(path),
+        open(path, "a", encoding="utf-8") as f,
+    ):
         f.write(json.dumps(record) + "\n")
     return record
 
@@ -1460,7 +1668,7 @@ def walk_lineage(claim_id: str, fold: dict[str, dict], chronicle_root: Path) -> 
         cursor = successor
 
     rows = [_lineage_row(pid, "predecessor", fold, chronicle_root) for pid in backward]
-    rows.sort(key=lambda r: r.get("timestamp") or "")
+    rows.sort(key=lambda r: stamp_key(r.get("timestamp")))
     rows.append(_lineage_row(claim_id, "self", fold, chronicle_root))
     rows.extend(_lineage_row(sid, "successor", fold, chronicle_root) for sid in forward)
     return rows

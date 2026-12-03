@@ -408,8 +408,17 @@ def _os_open_writes(call: ast.Call) -> bool:
     return bool(names & _OS_OPEN_WRITE_FLAGS) or not all(n.startswith("O_") for n in names)
 
 
+# The house's crash-safe whole-file replace (sovereign_stack.atomic_io): it
+# writes a temporary file and swaps it over its target, so a call to it IS a
+# write of that target, however it is imported.
+_ATOMIC_WRITERS = frozenset({"replace_file_atomically"})
+
+
 def _is_write(call: ast.Call) -> bool:
     func = call.func
+    callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if callee in _ATOMIC_WRITERS:
+        return True
     if isinstance(func, ast.Name):
         if func.id != "open":
             return False
@@ -621,6 +630,8 @@ _WRITE_FORMS = [
     "tempfile.mkdtemp()",
     'tempfile.NamedTemporaryFile("w", dir=d, delete=False)',
     'p.write_text("x")',
+    'replace_file_atomically(p, "x")',
+    'atomic_io.replace_file_atomically(p, "x", encoding="utf-8")',
     "p.unlink()",
     "shutil.rmtree(d)",
     "os.remove(p)",

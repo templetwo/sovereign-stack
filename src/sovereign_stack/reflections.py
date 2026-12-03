@@ -26,6 +26,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .atomic_io import replace_file_atomically
+from .instants import stamp_key
+
 SOVEREIGN_ROOT = Path(os.path.expanduser("~/.sovereign"))
 REFLECTIONS_DIR = SOVEREIGN_ROOT / "reflections"
 
@@ -179,7 +182,7 @@ def _iter_all_records(reflections_dir: Path | None = None) -> list[ReflectionRec
                 records.append(rec)
     # Within a file, lines are append-order (oldest first), so reverse-sort
     # by timestamp to put newest at the top.
-    records.sort(key=lambda r: r.timestamp, reverse=True)
+    records.sort(key=lambda r: stamp_key(r.timestamp), reverse=True)
     return records
 
 
@@ -286,9 +289,9 @@ def ack_reflection(
             new_lines.append(json.dumps({**target.to_dict(), **extras}, ensure_ascii=False))
         else:
             new_lines.append(line)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    # One crash-safe swap (unique temp name, synced, the file's mode kept,
+    # the temp removed on failure): atomic_io.
+    replace_file_atomically(path, "\n".join(new_lines) + "\n", encoding="utf-8")
     return target
 
 

@@ -110,12 +110,16 @@ class TestLoadEntries:
         assert load_entries(tmp_path / "nope") == []
 
     def test_ledger_free_passthrough_is_byte_identical(self, chronicle: Path):
+        # Empty protected list, as on a real root (an absent one warns).
+        (chronicle / "protected.jsonl").touch()
         # No ledger -> entries come back exactly as written, no derived keys.
         rec_a = _write_insight(chronicle, "alpha", "first claim")
         rec_b = _write_insight(chronicle, "beta", "second claim")
         assert load_entries(chronicle) == [rec_a, rec_b]
 
     def test_with_sources_adds_exactly_the_source_markers(self, chronicle: Path):
+        # Empty protected list, as on a real root (an absent one warns).
+        (chronicle / "protected.jsonl").touch()
         rec = _write_insight(chronicle, "alpha", "first claim")
         [entry] = load_entries(chronicle, with_sources=True)
         assert entry == {
@@ -137,12 +141,16 @@ class TestLoadEntries:
         assert "_superseded_by" not in live
 
     def test_revoked_supersession_restores_passthrough(self, chronicle: Path):
+        # Empty protected list, as on a real root (an absent one warns).
+        (chronicle / "protected.jsonl").touch()
         rec = _write_insight(chronicle, "alpha", "contested claim")
         _ledger_record(chronicle, rec)
         _ledger_record(chronicle, rec, action="revoke", successor_id=None, carry=None)
         assert load_entries(chronicle) == [rec]
 
     def test_quarantine_excluded(self, chronicle: Path):
+        # Empty protected list, as on a real root (an absent one warns).
+        (chronicle / "protected.jsonl").touch()
         rec = _write_insight(chronicle, "alpha", "live claim")
         qdir = chronicle / "_quarantine_2026" / "alpha"
         qdir.mkdir(parents=True)

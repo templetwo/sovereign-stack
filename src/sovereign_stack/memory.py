@@ -13,8 +13,10 @@ Distilled from:
 - temple-vault/server.py (wisdom tools)
 """
 
+import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -24,8 +26,19 @@ from typing import Any
 
 from . import protected as protected_module
 from . import provenance, store_identity
+from .atomic_io import replace_file_atomically
+from .authorship import NO_AUTHOR_KEY, no_author_fields
 from .coherence import Coherence
+from .instants import bound_instant, stamp_instant, stamp_key
 from .live_store_guard import refuse_if_test_targets_live
+from .lived import is_lived
+from .owner import Owner, read_owner
+from .record_lock import append_only_ledger, record_file_lock, record_file_locks
+from .stack_time import record_stamp
+
+# Plain stdlib logger, no handler configuration at import (the same form
+# instants.py uses), so importing memory never reconfigures a caller's logging.
+logger = logging.getLogger(__name__)
 
 # Pattern: "(1) ... (2) ..." with sequential numbered items is a bundle.
 # Requires at least items (1) and (2) so a single parenthetical "(e.g. foo)" is never mistaken.
@@ -171,6 +184,18 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return datetime.fromisoformat(provenance.iso_parseable(ts))
     except ValueError:
         return None
+
+
+def _entry_order_key(entry: dict) -> tuple:
+    """The read-side order of a stored record: its MOMENT first
+    (instants.stamp_key: moment, then the stamp's own text), then domain and
+    content as text, so records at one moment keep one deterministic order no
+    matter what order the directory listing gave. Read-only; never stored."""
+    return (
+        *stamp_key(entry.get("timestamp")),
+        str(entry.get("domain", "")),
+        str(entry.get("content", "")),
+    )
 
 
 # Idempotent-write window: client retries land identical duplicates a few
@@ -583,6 +608,18 @@ RECORD_INSIGHT_SCHEMA_EXTENSIONS = {
     },
 }
 
+
+def _lived_description(owner) -> str:
+    """The `lived` argument's description, naming the owner (the
+    owner-everywhere build, 2026-12-01; sovereign_stack.owner)."""
+    return (
+        f"If true, return only the lived layer ({owner.whose()} own account of "
+        f"{owner.possessive} life, "
+        "kept at full weight), combined with every other filter, with total_matched "
+        "counting the filtered set and the envelope's lived_filter saying it ran."
+    )
+
+
 RECALL_INSIGHTS_SCHEMA_EXTENSIONS = {
     "with_ids": {
         "type": "boolean",
@@ -651,6 +688,22 @@ RECALL_INSIGHTS_SCHEMA_EXTENSIONS = {
             "continuation {offset, limit} for the next page."
         ),
     },
+    # Task 9 of October's plan 2, carried into version 2 (2026-12-02): the
+    # tool accepts the continuation value its own answer hands back, so a seat
+    # can pass it as it came instead of unpacking it.
+    "continuation": {
+        "type": "object",
+        "properties": {
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1},
+        },
+        "description": (
+            "The `continuation` value a truncated answer handed back "
+            "({offset, limit}), passed as it came, to read the next page. It "
+            "supplies offset and limit. Given with an `offset` or `limit` that "
+            "differs from it, the call is refused and nothing is read."
+        ),
+    },
     "content_class": {
         "type": "array",
         "items": {"type": "string"},
@@ -670,11 +723,32 @@ RECALL_INSIGHTS_SCHEMA_EXTENSIONS = {
             "(e.g. ['outcome'] hides outcome-tagged entries). None-VISIBLE: untagged "
             "entries are KEPT. Accepts one class or a list. Omit (default) to exclude "
             "nothing. NOTE: this blinding is (a) scoped to recall_insights ONLY — no "
-            "sibling read path (load_entries, scribe, inspect_claim, reflexive_surface, "
-            "recall_reflections) honors content_class in Phase 1 — and (b) conditional "
+            "sibling read path (load_entries, scribe, inspect_claim, reflexive_surface) "
+            "honors content_class in Phase 1 — and (b) conditional "
             "on write-side tagging: an entry written before the tag existed, or written "
             "without one, carries no content_class and this filter cannot hide it. It is "
             "a best-effort blind, NOT an unscoped guarantee that a class never surfaces."
+        ),
+    },
+    # NO "default" KEY on `lived` and `index`, as on `order`: the envelope
+    # reports lived_filter / index_view on every call, and
+    # tests/test_contract_walker.py compares an omitted argument with its
+    # declared default. Omitted means false.
+    "lived": {
+        "type": "boolean",
+        # Neutral words here: this module is imported with the package, so the
+        # owner is NOT read at import. The tool listing names the owner at call
+        # time through recall_insights_schema_extensions() below.
+        "description": _lived_description(Owner()),
+    },
+    "index": {
+        "type": "boolean",
+        "description": (
+            "If true, each returned item becomes a compact index row (timestamp, domain, "
+            "claim_id (always), intensity, _superseded_by when present, and first_words, the "
+            "first 100 characters of the content as stored), except that a protected "
+            "item comes back exactly as without index, and the envelope's index_view "
+            "says it ran."
         ),
     },
 }
@@ -683,6 +757,17 @@ RECALL_INSIGHTS_SCHEMA_EXTENSIONS = {
 # =============================================================================
 # DEFAULT MEMORY SCHEMA
 # =============================================================================
+
+
+def recall_insights_schema_extensions(owner=None) -> dict:
+    """RECALL_INSIGHTS_SCHEMA_EXTENSIONS with the `lived` description naming
+    the owner now (owner.json / SOVEREIGN_OWNER_*; neutral words when none is
+    set). A copy: the module's dict is never changed."""
+    owner = owner if owner is not None else read_owner()
+    out = dict(RECALL_INSIGHTS_SCHEMA_EXTENSIONS)
+    out["lived"] = {**out["lived"], "description": _lived_description(owner)}
+    return out
+
 
 MEMORY_SCHEMA = {
     "outcome": {
@@ -791,8 +876,9 @@ class MemoryEngine:
         }
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(memory_doc, f, indent=2, default=str)
+        # The name has one-second resolution, so a second call in the same
+        # second with the same summary REWRITES this file: replace it whole.
+        replace_file_atomically(path, lambda f: json.dump(memory_doc, f, indent=2, default=str))
 
         return path
 
@@ -937,6 +1023,7 @@ def finalize_read(
     chronicle_root: str | Path,
     *,
     exclude_superseded: bool = False,
+    ledger_report: dict | None = None,
 ) -> list[dict]:
     """
     The shared read-finalization tail — the single supersession chokepoint.
@@ -971,6 +1058,31 @@ def finalize_read(
        record with ZERO supersessions must never slip through bare, so this
        pass cannot live behind stage A's empty-ledger fast path.
 
+    The ledger's own condition (record honesty, 2026-12-01). Stage A used to
+    fold whatever load_supersessions returned, and that reader skips an
+    unreadable line in silence and returns [] for a missing or unopenable
+    file, so an entry a lost record retired came back as current with no
+    sign. Now:
+      - DAMAGED (the file exists and a non-blank line is not a ledger record
+        the fold can use, or the file cannot be read at all): one WARNING per
+        read naming the count, and each returned entry is a COPY carrying
+        `_supersession_ledger_state` = "damaged" and
+        `_supersession_ledger_unreadable_lines` (an int, or None when the
+        file could not be opened). The readable records still apply; the
+        read does not fail.
+      - MISSING (no file, and an entry in hand carries the `supersedes`
+        breadcrumb, which record_insight writes in the same call that
+        appends the ledger record): one WARNING per read, and each returned
+        entry is a copy carrying `_supersession_ledger_state` = "missing". A
+        store that never superseded has no breadcrumb and stays silent. The
+        sign sees only the entries in hand, and supersede_insight's
+        ledger-only links leave no breadcrumb, so a silent read is not proof
+        that nothing was lost.
+    `ledger_report`, when given, is filled with {"state": "clean" | "absent"
+    | "damaged" | "missing", "unreadable_lines": int | None} so a caller
+    with an envelope can say the same thing (recall_insights does).
+    With a clean ledger, or no ledger and no breadcrumb, nothing changes.
+
     The caller owns ordering and limiting; this function never reorders and
     only drops superseded entries when explicitly asked. Underscore-prefixed
     keys are derived at read and never persisted (the claim-id preimage is
@@ -979,8 +1091,25 @@ def finalize_read(
     root = Path(chronicle_root)
 
     # Stage A — supersession (data-gated).
+    # The ledger keys a caller sees are only THIS read's: a stored entry that
+    # carried a `_supersession_ledger_*` key (forged, or written back by a
+    # careless caller) would otherwise make a door print a false statement.
+    # Only an entry that carries such a key is copied, so a read of ordinary
+    # entries stays as it was.
+    entries = _strip_stored_ledger_keys(entries, protected_module)
     result = entries
-    ledger_records = provenance.load_supersessions(root / "supersessions.jsonl")
+    ledger = provenance.read_supersession_ledger(root / "supersessions.jsonl")
+    ledger_records = ledger.records
+    ledger_state = "clean" if ledger.present else "absent"
+    if ledger.damaged:
+        ledger_state = "damaged"
+    elif not ledger.present and _carries_supersession_breadcrumb(entries):
+        ledger_state = "missing"
+    if ledger_report is not None:
+        ledger_report["state"] = ledger_state
+        ledger_report["unreadable_lines"] = (
+            None if ledger.read_error is not None else ledger.unreadable_lines
+        )
     if ledger_records:
         fold = provenance.fold_supersessions(ledger_records)
         if fold:
@@ -993,13 +1122,243 @@ def finalize_read(
     protected_fold = protected_module.load_protected_fold(root)
     if protected_fold:
         result = protected_module.enforce_coupling(result, protected_fold, root)
+    elif result and not (root / "protected.jsonl").exists():
+        # An ABSENT designation list announces itself. load_protected_fold
+        # returns the same {} for a list that exists and is empty (the
+        # legitimate empty drawer, announced at boot, silent here) and for a
+        # list that does not exist at this root, which is what a caller
+        # pointed at the wrong folder sees. Skipping coupling silently there
+        # gave zero protection with zero signal. "Absent" is decided on the
+        # SAME path load_protected_fold reads (root / "protected.jsonl"), and
+        # "carries entries" on the list as stage A left it. One warning per
+        # read; each returned entry is a COPY carrying the derived key
+        # `_protected_fold_state` = "ledger-absent". Underscore keys are
+        # derived at read and never persisted, and the claim-id preimage is
+        # (timestamp, domain, content) only, so the key never shifts an id.
+        # A ProtectedStakesUnavailable sentinel passed in from upstream is
+        # left exactly as it is (same object, same class), as
+        # enforce_coupling leaves it.
+        logger.warning(
+            "protected list absent at %s: protected step skipped for %d entries; "
+            "if this root should carry designations, the caller is pointed at "
+            "the wrong place",
+            root,
+            len(result),
+        )
+        result = [
+            entry
+            if isinstance(entry, protected_module.ProtectedStakesUnavailable)
+            or not isinstance(entry, dict)
+            else {**entry, "_protected_fold_state": "ledger-absent"}
+            for entry in result
+        ]
+
+    if ledger_state in ("damaged", "missing"):
+        result = _mark_ledger_state(result, root, ledger_state, ledger, protected_module)
 
     return result
+
+
+_LEDGER_KEY_PREFIX = "_supersession_ledger_"
+
+
+def _strip_stored_ledger_keys(entries: list, protected_module) -> list:
+    """`entries` with every `_supersession_ledger_*` key removed; the list is
+    returned unchanged (same object) when no entry carries one."""
+
+    def carries(entry) -> bool:
+        return isinstance(entry, dict) and any(
+            isinstance(k, str) and k.startswith(_LEDGER_KEY_PREFIX) for k in entry
+        )
+
+    if not any(carries(e) for e in entries):
+        return entries
+    return [
+        {
+            k: v
+            for k, v in e.items()
+            if not (isinstance(k, str) and k.startswith(_LEDGER_KEY_PREFIX))
+        }
+        if carries(e) and not isinstance(e, protected_module.ProtectedStakesUnavailable)
+        else e
+        for e in entries
+    ]
+
+
+def supersession_ledger_note(*entry_lists) -> str | None:
+    """One plain line for a text that prints entries read through
+    finalize_read, or None. Looks only at the derived key finalize_read put
+    on the entries in hand (`_supersession_ledger_state`); never reads the
+    store. None (no line, the text unchanged byte for byte) with a clean
+    ledger, or with none on a store that never superseded. The words are
+    chosen to pass nape_daemon._result_has_error_word (its ERROR_WORDS), so
+    the watcher does not score the line as an alarm; a test holds that."""
+    for entries in entry_lists:
+        for entry in entries or ():
+            if not isinstance(entry, dict):
+                continue
+            state = entry.get("_supersession_ledger_state")
+            if state == "damaged":
+                lines = entry.get("_supersession_ledger_unreadable_lines")
+                # Only None or a non-negative int (not a bool) is a count this
+                # read could have set; anything else is no statement.
+                if lines is not None and (
+                    not isinstance(lines, int) or isinstance(lines, bool) or lines < 0
+                ):
+                    continue
+                what = (
+                    "could not be opened"
+                    if lines is None
+                    else f"has {lines} unreadable line{'' if lines == 1 else 's'}"
+                )
+                return (
+                    f"Note: the replaced-by ledger (supersessions.jsonl) {what}, so an "
+                    "entry shown here may have been replaced and still read as current."
+                )
+            if state == "missing":
+                return (
+                    "Note: the replaced-by ledger (supersessions.jsonl) is missing although "
+                    "this store has replaced entries, so an entry shown here may have been "
+                    "replaced and still read as current."
+                )
+    return None
+
+
+def _carries_supersession_breadcrumb(entries: list) -> bool:
+    """True when an entry in hand carries record_insight's `supersedes`
+    breadcrumb: a non-empty list holding at least one string. That field is
+    written only in the call that also appends the ledger record (both
+    arrived together in v1.7.0), so its presence proves this store has
+    superseded. Looks only at the entries already in hand; never walks the
+    store."""
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        crumbs = entry.get("supersedes")
+        if isinstance(crumbs, list) and any(isinstance(c, str) and c for c in crumbs):
+            return True
+    return False
+
+
+def _mark_ledger_state(result, root, state, ledger, protected_module) -> list:
+    """One warning for this read, and each returned entry a COPY carrying the
+    ledger's state (underscore keys: derived at read, never persisted, outside
+    the claim-id preimage). A ProtectedStakesUnavailable sentinel or a
+    non-dict is left exactly as it is."""
+    path = root / "supersessions.jsonl"
+    if state == "damaged":
+        if ledger.read_error is not None:
+            count_text = f"could not be read at all ({ledger.read_error})"
+            lines = None
+        else:
+            count_text = f"has {ledger.unreadable_lines} unreadable line(s)"
+            lines = ledger.unreadable_lines
+        logger.warning(
+            "supersession ledger %s %s: entries those lines retired or "
+            "replaced may be shown as current in this read of %d entries; "
+            "the readable records still apply",
+            path,
+            count_text,
+            len(result),
+        )
+        extra = {
+            "_supersession_ledger_state": "damaged",
+            "_supersession_ledger_unreadable_lines": lines,
+        }
+    else:
+        logger.warning(
+            "supersession ledger %s is missing, but an entry in this read "
+            "carries a `supersedes` breadcrumb, so this store has superseded: "
+            "entries the lost ledger retired or replaced may be shown as "
+            "current in this read of %d entries",
+            path,
+            len(result),
+        )
+        extra = {"_supersession_ledger_state": "missing"}
+    return [
+        entry
+        if isinstance(entry, protected_module.ProtectedStakesUnavailable)
+        or not isinstance(entry, dict)
+        else {**entry, **extra}
+        for entry in result
+    ]
 
 
 # =============================================================================
 # HIGH-LEVEL EXPERIENTIAL MEMORY (Vault-style)
 # =============================================================================
+
+
+# _PARENT_TRIES.
+# Who set it: the write-lock build of 2026-12-02 (plan step 10).
+# Why: how many times record_insight makes an insights domain directory again
+#   when it vanished between the mkdir and the append. Metabolism's archive pass
+#   in ANOTHER process removes a domain directory once it is empty, and that
+#   removal is not ordered by the shard's lock.
+# Measured from: no loss was ever seen; the window is one mkdir-to-open gap of
+#   microseconds, and an archive pass rewriting a 5,000-entry shard took 0.019 s
+#   on made-up data (record_lock's WAIT_SECONDS comment), so each further loss
+#   needs a whole further archive pass to land in that gap. Once the shard file
+#   exists, an empty-only rmdir can no longer succeed. Three is one try and two
+#   repeats.
+# When reached: record_insight raises FileNotFoundError naming the shard and the
+#   number of tries; nothing is written.
+_PARENT_TRIES = 3
+
+
+def _default_session_id() -> str:
+    """The session name a writer makes when none is given (same form as
+    record_insight's), for a call that must know an entry's shard before it
+    writes it."""
+    return f"session_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+
+
+def _find_open_thread(jsonl_file: Path, thread_id: str) -> dict | None:
+    """The unresolved row with this thread_id in one shard, by a plain read."""
+    try:
+        with open(jsonl_file) as f:
+            for line in f:
+                try:
+                    thread = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if thread.get("thread_id") == thread_id and not thread.get("resolved"):
+                    return thread
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def _append_supersession_records(
+    ledger_path: Path,
+    resolved_predecessors: list,
+    *,
+    successor_id,
+    carry_forward_summary,
+    by: str,
+    vantage,
+    timestamp,
+    no_author=None,
+) -> None:
+    """One "supersede" ledger record per predecessor (record_insight's ledger half)."""
+    for claim_id, predecessor in resolved_predecessors:
+        record = provenance.build_supersession_record(
+            action="supersede",
+            superseded_id=claim_id,
+            successor_id=successor_id,
+            carry_forward_summary=carry_forward_summary,
+            reason="",
+            by=by,
+            vantage=vantage,
+            predecessor=predecessor,
+            timestamp=timestamp,
+        )
+        # Version 2, Task 11: the entry's own "no author" marker, set by the
+        # writer that knew no name was given, travels to the ledger record its
+        # `by` came from. Absent when the entry has none.
+        if no_author:
+            record[NO_AUTHOR_KEY] = no_author
+        provenance.append_supersession(ledger_path, record)
 
 
 class ExperientialMemory:
@@ -1068,6 +1427,28 @@ class ExperientialMemory:
             self.archives_dir,
         ]:
             d.mkdir(parents=True, exist_ok=True)
+
+    def _insight_shard_path(self, domain: str, session_id: str) -> Path:
+        """The insights shard record_insight files (domain, session_id) under.
+
+        The same normalization and validation record_insight applies (a test
+        holds the two equal), so a caller can lock the shard before writing.
+        Raises ValueError for a domain record_insight would refuse.
+        """
+        domain = _normalize_domain(domain)
+        _validate_domain_label(domain)
+        return self.insights_dir / domain / f"{session_id}.jsonl"
+
+    @contextlib.contextmanager
+    def hold_insight_shards(self, *domain_session_pairs: tuple[str, str]):
+        """Hold the write locks of the insights shards several record_insight
+        calls will write, all taken BEFORE the first write (record_lock's one
+        order), with the chronicle's in-process lock outermost as everywhere.
+        A lock held elsewhere refuses with nothing written. Used by
+        close_session."""
+        paths = [self._insight_shard_path(d, sid) for d, sid in domain_session_pairs]
+        with provenance.chronicle_write_lock(), record_file_locks(*paths):
+            yield paths
 
     def record_insight(
         self,
@@ -1271,6 +1652,12 @@ class ExperientialMemory:
             original_timestamp = _validate_original_timestamp(original_timestamp)
 
         timestamp = datetime.now(timezone.utc)
+        # ONE MOMENT, TWO SPELLINGS (Local Time Law, part 3; 2026-12-02). The
+        # stored stamp is the owner's local time with its offset
+        # (stack_time.record_stamp); every id and file name below (session_id,
+        # the shard name, thread ids, the dedup probe) keeps the UTC moment it
+        # always had, so nothing that addresses an entry moves.
+        stamp = record_stamp(timestamp)
         session_id = session_id or f"session_{timestamp.strftime('%Y%m%d_%H%M%S')}"
         layer = layer if layer in self.VALID_LAYERS else self.LAYER_HYPOTHESIS
         # One normalizer for both the stored field and the directory name —
@@ -1315,7 +1702,12 @@ class ExperientialMemory:
         # that lands inside that window is silently clobbered and the insight
         # is gone. The receipt hashing above stays OUTSIDE the lock — it is
         # pure, it can take seconds, and no other writer needs to wait on it.
-        with provenance.chronicle_write_lock():
+        #
+        # Inside it, the shard's own write lock, shared with every other
+        # process (record_lock): the threading lock above serializes this
+        # process alone, and a rewrite in another process (metabolism, a
+        # resolve) would otherwise throw this append away.
+        with provenance.chronicle_write_lock(), record_file_lock(jsonl_path):
             deduped = _dedup_hit(jsonl_path, content, domain, layer, timestamp)
             if deduped is not None:
                 hit = DedupedInsightPath(str(jsonl_path), deduped)
@@ -1330,7 +1722,7 @@ class ExperientialMemory:
                 resolved_predecessors = provenance.resolve_supersedes(supersedes, self.root)
 
             insight = {
-                "timestamp": timestamp.isoformat(),
+                "timestamp": stamp,
                 "domain": domain,
                 "content": content,
                 "intensity": intensity,
@@ -1378,7 +1770,7 @@ class ExperientialMemory:
             # no retry of a backdated write could ever dedup.
             if original_timestamp is not None:
                 insight["timestamp"] = original_timestamp
-                insight["occurred_at"] = timestamp.isoformat()
+                insight["occurred_at"] = stamp
                 insight["timestamp_source"] = TIMESTAMP_SOURCE_ORIGINAL
             if stamped_receipts:
                 insight["verified_by"] = stamped_receipts
@@ -1391,41 +1783,67 @@ class ExperientialMemory:
             # Supersession guards run against the new entry's derived id BEFORE
             # anything is written — a guard failure leaves chronicle and ledger
             # both untouched.
-            successor_id = None
-            if resolved_predecessors:
-                successor_id = provenance.derive_claim_id(insight)
-                fold = provenance.fold_supersessions(
-                    provenance.load_supersessions(self.supersessions_path)
-                )
-                for claim_id, _entry in resolved_predecessors:
-                    provenance.check_supersession_guards(claim_id, successor_id, fold)
+            #
+            # The ledger's lock (a leaf, taken inside the shard's) is held from
+            # the fold to the last ledger append, so no other process can link
+            # the same predecessor between this guard and this write. Taken
+            # through append_only_ledger, so a cut ledger is refused HERE,
+            # before the entry is written, never after it (which would leave
+            # the entry without its ledger record, and a retry would dedup).
+            ledger_lock = (
+                append_only_ledger(self.supersessions_path)
+                if resolved_predecessors
+                else contextlib.nullcontext()
+            )
+            with ledger_lock:
+                successor_id = None
+                if resolved_predecessors:
+                    successor_id = provenance.derive_claim_id(insight)
+                    fold = provenance.fold_supersessions(
+                        provenance.load_supersessions(self.supersessions_path)
+                    )
+                    for claim_id, _entry in resolved_predecessors:
+                        provenance.check_supersession_guards(claim_id, successor_id, fold)
 
-            # Re-assert the domain dir under the lock. The mkdir above runs
-            # before the lock, and metabolism's archive pass — which holds the
-            # lock — can rmdir an emptied domain in that window, leaving the
-            # append to die on a missing parent.
-            domain_dir.mkdir(parents=True, exist_ok=True)
+                # Re-assert the domain dir under the lock. The mkdir above runs
+                # before the lock, and metabolism's archive pass can rmdir an
+                # emptied domain in that window, leaving the append to die on a
+                # missing parent. In ANOTHER process that rmdir is not ordered
+                # by any lock this call holds (it removes a directory, not a
+                # shard), so a missing parent at the open is made again.
+                #
+                # _PARENT_TRIES (module level) bounds how often; see its comment.
+                for attempt in range(1, _PARENT_TRIES + 1):
+                    domain_dir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        with open(jsonl_path, "a") as f:
+                            f.write(json.dumps(insight) + "\n")
+                        break
+                    except FileNotFoundError as exc:
+                        if attempt == _PARENT_TRIES:
+                            raise FileNotFoundError(
+                                exc.errno,
+                                f"could not append to {jsonl_path}: its directory "
+                                f"vanished each of {_PARENT_TRIES} times it was made "
+                                "again (another process removing emptied domain "
+                                "directories). Nothing was written.",
+                                str(jsonl_path),
+                            ) from exc
 
-            # Append to domain's JSONL file
-            with open(jsonl_path, "a") as f:
-                f.write(json.dumps(insight) + "\n")
-
-            # One ledger record per predecessor, in the same call as the entry
-            # write (ledger is canonical; breadcrumb above is the denormalized
-            # copy — a test asserts the two stay rebuildable from each other).
-            for claim_id, predecessor in resolved_predecessors:
-                record = provenance.build_supersession_record(
-                    action="supersede",
-                    superseded_id=claim_id,
+                # One ledger record per predecessor, in the same call as the
+                # entry write (ledger is canonical; breadcrumb above is the
+                # denormalized copy — a test asserts the two stay rebuildable
+                # from each other).
+                _append_supersession_records(
+                    self.supersessions_path,
+                    resolved_predecessors,
                     successor_id=successor_id,
                     carry_forward_summary=carry_forward_summary,
-                    reason="",
                     by=str(metadata.get("source_instance") or ""),
                     vantage=vantage,
-                    predecessor=predecessor,
                     timestamp=insight["timestamp"],
+                    no_author=metadata.get(NO_AUTHOR_KEY),
                 )
-                provenance.append_supersession(self.supersessions_path, record)
 
         # Absent both params this return is byte-identical to pre-v1.7.0.
         path_str = str(jsonl_path)
@@ -1448,6 +1866,8 @@ class ExperientialMemory:
         applies_to: str = "general",
         session_id: str = None,
         original_timestamp: str = None,
+        source_instance: str = None,
+        no_author: str = None,
     ) -> str:
         """
         Record a learning from experience.
@@ -1464,6 +1884,11 @@ class ExperientialMemory:
             original_timestamp: Optional ISO-8601 authorship time. Same contract as
                    record_insight: `timestamp` becomes this value, `occurred_at`
                    keeps the write instant, `timestamp_source` names it.
+            source_instance: Optional author, stored as a first-class field
+                   when given, omitted when not (version 2, Task 11).
+            no_author: Optional plain statement that no author was given
+                   (authorship.no_author_reason), stored under `no_author` when
+                   given. Both omitted: the learning is stored exactly as before.
 
         Returns:
             Path to the recorded learning
@@ -1484,18 +1909,23 @@ class ExperientialMemory:
             original_timestamp = _validate_original_timestamp(original_timestamp)
 
         timestamp = datetime.now(timezone.utc)
+        stamp = record_stamp(timestamp)  # stored: owner's local time; ids and names stay UTC
         session_id = session_id or f"session_{timestamp.strftime('%Y%m%d_%H%M%S')}"
 
         learning = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": stamp,
             "what_happened": what_happened,
             "what_learned": what_learned,
             "applies_to": applies_to,
             "session_id": session_id,
         }
+        if source_instance:
+            learning["source_instance"] = source_instance
+        if no_author:
+            learning[NO_AUTHOR_KEY] = no_author
         if original_timestamp is not None:
             learning["timestamp"] = original_timestamp
-            learning["occurred_at"] = timestamp.isoformat()
+            learning["occurred_at"] = stamp
             learning["timestamp_source"] = TIMESTAMP_SOURCE_ORIGINAL
 
         jsonl_path = self.learnings_dir / f"{applies_to}.jsonl"
@@ -1521,10 +1951,11 @@ class ExperientialMemory:
         """
         refuse_if_test_targets_live(self.transformations_dir, store="chronicle/transformations")
         timestamp = datetime.now(timezone.utc)
+        stamp = record_stamp(timestamp)  # stored: owner's local time; ids and names stay UTC
         session_id = session_id or f"session_{timestamp.strftime('%Y%m%d_%H%M%S')}"
 
         transformation = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": stamp,
             "from_state": from_state,
             "to_state": to_state,
             "trigger": trigger,
@@ -1545,6 +1976,7 @@ class ExperientialMemory:
         session_id: str = None,
         original_timestamp: str = None,
         source_instance: str = None,
+        no_author: str = None,
     ) -> str:
         """
         Record an unresolved question for the next instance to explore.
@@ -1570,6 +2002,10 @@ class ExperientialMemory:
                    reader gains a key full of ``None``. A bundled question that
                    auto-splits stamps every atomic thread with the same author,
                    because one seat asked all of them.
+            no_author: Optional plain statement that no author was given
+                   (authorship.no_author_reason), stored under `no_author` on
+                   every atomic thread when given, omitted when not (version 2,
+                   Task 11).
 
         Returns:
             Path to the recorded thread
@@ -1583,6 +2019,7 @@ class ExperientialMemory:
             original_timestamp = _validate_original_timestamp(original_timestamp)
 
         timestamp = datetime.now(timezone.utc)
+        stamp = record_stamp(timestamp)  # stored: owner's local time; ids and names stay UTC
         session_id = session_id or f"session_{timestamp.strftime('%Y%m%d_%H%M%S')}"
 
         questions = _split_bundled_question(question)
@@ -1590,10 +2027,15 @@ class ExperientialMemory:
         jsonl_path = self.threads_dir / f"{domain}.jsonl"
         # Thread files are rewritten whole by resolve_thread / resolve_thread_by_id;
         # an append that lands inside one of those rewrites would be clobbered.
-        with provenance.chronicle_write_lock(), open(jsonl_path, "a") as f:
+        # The shard's write lock makes that true across processes too.
+        with (
+            provenance.chronicle_write_lock(),
+            record_file_lock(jsonl_path),
+            open(jsonl_path, "a") as f,
+        ):
             for q in questions:
                 thread = {
-                    "timestamp": timestamp.isoformat(),
+                    "timestamp": stamp,
                     "thread_id": _generate_thread_id(q, timestamp),
                     "question": q,
                     "context": context,
@@ -1604,6 +2046,8 @@ class ExperientialMemory:
                 }
                 if source_instance:
                     thread["source_instance"] = source_instance
+                if no_author:
+                    thread[NO_AUTHOR_KEY] = no_author
                 if original_timestamp is not None:
                     # thread_id is derived from (question, timestamp) ABOVE and
                     # is deliberately left on the write instant: it is an
@@ -1611,7 +2055,7 @@ class ExperientialMemory:
                     # sortable field, and re-deriving it from a backdated
                     # stamp would move an id for no reader's benefit.
                     thread["timestamp"] = original_timestamp
-                    thread["occurred_at"] = timestamp.isoformat()
+                    thread["occurred_at"] = stamp
                     thread["timestamp_source"] = TIMESTAMP_SOURCE_ORIGINAL
                 f.write(json.dumps(thread) + "\n")
 
@@ -1659,12 +2103,23 @@ class ExperientialMemory:
         refuse_if_test_targets_live(self.threads_dir, store="chronicle/open_threads")
         resolved_thread_id: str | None = None
         resolved_timestamp: str | None = None
-        now = datetime.now(timezone.utc).isoformat()
+        now = record_stamp(datetime.now(timezone.utc))  # resolved_at, owner local time
 
         jsonl_path = self.threads_dir / f"{domain}.jsonl"
-        # Whole-file rewrite — read and write are one critical section, or a
-        # concurrent record_open_thread append is overwritten by this rewrite.
-        with provenance.chronicle_write_lock():
+        if not jsonl_path.exists():
+            return ""
+        # ALL OR NOTHING (review LK5): the thread shard and the insights shard
+        # the resolution goes to are both locked BEFORE the first write, in the
+        # one order (record_lock.record_file_locks), and the insight's domain is
+        # validated first, so a refusal leaves the thread open and nothing
+        # written. Whole-file rewrite — read and write are one critical section,
+        # or a concurrent record_open_thread append is overwritten by it.
+        insight_session = session_id or _default_session_id()
+        insight_path = self._insight_shard_path(domain, insight_session)
+        with (
+            provenance.chronicle_write_lock(),
+            record_file_locks(jsonl_path, insight_path),
+        ):
             if jsonl_path.exists():
                 lines = []
                 with open(jsonl_path) as f:
@@ -1693,27 +2148,29 @@ class ExperientialMemory:
                             lines.append(json.dumps(thread))
                         except json.JSONDecodeError:
                             lines.append(line.strip())
-                with open(jsonl_path, "w") as f:
-                    f.write("\n".join(lines) + "\n")
+                # Temp file + atomic swap: a crash mid-write leaves the old
+                # shard whole instead of an emptied one (atomic_io).
+                replace_file_atomically(jsonl_path, "\n".join(lines) + "\n")
 
-        if resolved_thread_id is None:
-            # Nothing was marked. Writing the insight anyway would file a
-            # ground_truth record asserting a resolution the store does not
-            # carry, under a domain that may not even exist — and hand the
-            # caller a path, which reads as done.
-            return ""
+            if resolved_thread_id is None:
+                # Nothing was marked. Writing the insight anyway would file a
+                # ground_truth record asserting a resolution the store does not
+                # carry, under a domain that may not even exist — and hand the
+                # caller a path, which reads as done.
+                return ""
 
-        # Record the resolution as ground truth with back-reference.
-        return self.record_insight(
-            domain=domain,
-            content=resolution,
-            intensity=0.8,
-            session_id=session_id,
-            layer=self.LAYER_GROUND_TRUTH,
-            resolved_from=question_fragment,
-            resolved_thread_id=resolved_thread_id,
-            resolved_thread_timestamp=resolved_timestamp,
-        )
+            # Record the resolution as ground truth with back-reference, still
+            # under both locks.
+            return self.record_insight(
+                domain=domain,
+                content=resolution,
+                intensity=0.8,
+                session_id=insight_session,
+                layer=self.LAYER_GROUND_TRUTH,
+                resolved_from=question_fragment,
+                resolved_thread_id=resolved_thread_id,
+                resolved_thread_timestamp=resolved_timestamp,
+            )
 
     def resolve_thread_by_id(
         self,
@@ -1721,6 +2178,7 @@ class ExperientialMemory:
         resolution: str,
         session_id: str = None,
         source_instance: str = None,
+        no_author: str = None,
     ) -> str:
         """
         Resolve an open thread by its stable thread_id.
@@ -1734,25 +2192,55 @@ class ExperientialMemory:
                 None leaves the key ABSENT from the row, never stored as null,
                 so "unattributed" stays distinguishable from "attributed to
                 nothing".
+            no_author: Optional plain statement that no author was given,
+                stored on the resolution insight under `no_author` when given
+                (version 2, Task 11).
 
         Returns:
             Path to the new ground_truth insight (or empty string if not found).
         """
         refuse_if_test_targets_live(self.threads_dir, store="chronicle/open_threads")
-        resolved_domain: str | None = None
-        resolved_question: str | None = None
-        resolved_timestamp: str | None = None
-        now = datetime.now(timezone.utc).isoformat()
+        now = record_stamp(datetime.now(timezone.utc))  # resolved_at, owner local time
+        # The insights shard the resolution goes to must be known before the
+        # first write, so its lock can be taken with the thread shard's. With no
+        # session_id, the same name record_insight would have made, made once.
+        insight_session = session_id or _default_session_id()
 
-        # Whole-file rewrite — same critical section as resolve_thread.
+        # ALL OR NOTHING (review LK5, 2026-12-02). This call writes two record
+        # files: the thread's shard (marked resolved) and an insights shard
+        # (the resolution entry). Both write locks are taken BEFORE the first
+        # write, in the one order (record_lock.record_file_locks), so a lock
+        # held elsewhere refuses the call with nothing written and a retry
+        # finds the thread still open. The shard is found first by a plain
+        # read (reads never wait), then read again under the locks.
         with provenance.chronicle_write_lock():
             # iter_thread_shards (recursive, dot-paths excluded): a thread in a
             # nested shard was never VISITED here, so this
             # fell through and returned "" — reporting not-found for a thread
             # that exists and is addressed by a stable id. The read-side miss
             # undercounts; this one silently refuses to write.
+            located = None
             for jsonl_file in iter_thread_shards(self.threads_dir):
+                found = _find_open_thread(jsonl_file, thread_id)
+                if found is not None:
+                    located = (jsonl_file, found)
+                    break
+            if located is None:
+                return ""
+            jsonl_file, found = located
+            domain_guess = found.get("domain") or _thread_domain_for(jsonl_file, self.threads_dir)
+            if not domain_guess:
+                return ""
+            # Validated here, before anything is written: a domain the insight
+            # cannot be filed under refuses the call instead of leaving the
+            # thread marked resolved with no resolution entry.
+            insight_path = self._insight_shard_path(domain_guess, insight_session)
+
+            with record_file_locks(jsonl_file, insight_path):
                 hit = False
+                resolved_domain: str | None = None
+                resolved_question: str | None = None
+                resolved_timestamp: str | None = None
                 lines = []
                 with open(jsonl_file) as f:
                     for line in f:
@@ -1772,25 +2260,25 @@ class ExperientialMemory:
                             lines.append(json.dumps(thread))
                         except json.JSONDecodeError:
                             lines.append(line.strip())
-                if hit:
-                    with open(jsonl_file, "w") as f:
-                        f.write("\n".join(lines) + "\n")
-                    break
+                if not hit or resolved_domain != domain_guess:
+                    # Resolved (or changed) by another writer between the plain
+                    # read and the lock: nothing is written.
+                    return ""
+                # Same crash-safe swap as resolve_thread (atomic_io).
+                replace_file_atomically(jsonl_file, "\n".join(lines) + "\n")
 
-        if not resolved_domain:
-            return ""
-
-        return self.record_insight(
-            domain=resolved_domain,
-            content=resolution,
-            intensity=0.8,
-            session_id=session_id,
-            layer=self.LAYER_GROUND_TRUTH,
-            resolved_from=(resolved_question or "")[:80],
-            resolved_thread_id=thread_id,
-            resolved_thread_timestamp=resolved_timestamp,
-            **({"source_instance": source_instance} if source_instance else {}),
-        )
+                return self.record_insight(
+                    domain=resolved_domain,
+                    content=resolution,
+                    intensity=0.8,
+                    session_id=insight_session,
+                    layer=self.LAYER_GROUND_TRUTH,
+                    resolved_from=(resolved_question or "")[:80],
+                    resolved_thread_id=thread_id,
+                    resolved_thread_timestamp=resolved_timestamp,
+                    **({"source_instance": source_instance} if source_instance else {}),
+                    **({NO_AUTHOR_KEY: no_author} if no_author else {}),
+                )
 
     def get_open_threads(
         self,
@@ -1924,7 +2412,7 @@ class ExperientialMemory:
                         corrupt_lines += 1
                         continue
 
-        threads.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+        threads.sort(key=lambda x: stamp_key(x.get("timestamp")), reverse=True)
 
         if coalesce_families:
             # Data-gated family fold (v1.7.0): no ledger records, no change.
@@ -2036,10 +2524,17 @@ class ExperientialMemory:
             "thread_id": thread_id.strip(),
             "note": note.strip(),
             "instance_id": (instance_id or "").strip(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": record_stamp(datetime.now(timezone.utc)),  # owner local time
         }
+        # Version 2, Task 11: an empty or placeholder instance_id is kept as
+        # given, and the touch says plainly that no author was given. The
+        # touch is never refused for it.
+        record.update(no_author_fields(record["instance_id"]))
 
-        with open(self.thread_touches_file, "a") as fh:
+        with (
+            append_only_ledger(self.thread_touches_file),
+            open(self.thread_touches_file, "a") as fh,
+        ):
             fh.write(json.dumps(record) + "\n")
 
         return record
@@ -2070,7 +2565,7 @@ class ExperientialMemory:
                     continue
                 touches.append(record)
 
-        touches.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        touches.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return touches
 
     def triage_threads(
@@ -2177,7 +2672,7 @@ class ExperientialMemory:
 
         # Primary sort: triage_score desc. Tiebreaker: timestamp desc (newest first).
         result.sort(
-            key=lambda r: (r["triage_score"], r.get("timestamp", "")),
+            key=lambda r: (r["triage_score"], *stamp_key(r.get("timestamp"))),
             reverse=True,
         )
 
@@ -2247,6 +2742,7 @@ class ExperientialMemory:
         envelope: bool = False,
         content_class: str | list = None,
         exclude_content_class: str | list = None,
+        lived: bool = False,
     ) -> list[dict] | dict:
         """
         Recall insights, optionally filtered by domain, intensity, and time window.
@@ -2266,8 +2762,14 @@ class ExperientialMemory:
                     total_matched / continuation).
             min_intensity: Minimum intensity threshold.
             layer_filter: Chronicle layer filter ("ground_truth", "hypothesis", "open_thread").
-            start_date: ISO8601 lower bound (inclusive). Partial dates like "2026-04-10" accepted.
-            end_date: ISO8601 upper bound (inclusive). Partial dates like "2026-04-14" accepted.
+            start_date: ISO8601 lower bound (inclusive), compared as a MOMENT
+                    (instants.bound_instant), never as text. With "Z" or an
+                    offset it is that moment; without a zone it is the owner's
+                    local time (instants.local_tz): "2026-04-10" is the start
+                    of that local day. Unreadable: ValueError, nothing read.
+            end_date: ISO8601 upper bound (inclusive), compared as a moment. A
+                    partial bound keeps its whole last unit: "2026-04-14" runs
+                    to the end of that local day, "2026-04-14T19" to 20:00.
             since_last_reflection: If True, start_date is overridden with the timestamp of
                 the last recorded reflection in this chronicle. Inhabitant syntax:
                 "what has happened since I last looked up?"
@@ -2289,6 +2791,10 @@ class ExperientialMemory:
                 "frank-jones,greene-street,cbd" using a single tag ("frank-jones").
                 Applied after `domain` if both are given; ignored when None (default).
             order: Sort order for results. One of:
+                Every order compares the MOMENT a stamp names, not its text
+                (instants.stamp_key), so stamps written in different zones
+                interleave in true time order; equal moments keep one
+                deterministic order.
                 "newest" (default) — sort by timestamp descending (pre-v1.7.7 behavior).
                 "oldest" — sort by timestamp ascending, so the earliest recorded entry
                     is first. Useful for reaching entries buried under many recent ones
@@ -2303,7 +2809,12 @@ class ExperientialMemory:
                     the read-side sibling of the P1 write fix: the response
                     states its own coverage instead of implying completeness.
                     Its scope also names the store searched and the stores
-                    it cannot reach (design B6).
+                    it cannot reach (design B6). partial_reasons' closed
+                    vocabulary: "truncated:{n}", "domain_no_match",
+                    "corrupt_line_skipped:{n}", and since 2026-12-01
+                    "supersession_ledger_damaged:{n|file}" and
+                    "supersession_ledger_missing" (finalize_read's ledger
+                    condition: a replaced entry may be shown as current).
             content_class: INCLUDE filter (Phase 1). One class or a list; keep
                     only entries whose content_class is in the set. Untagged
                     entries are DROPPED when this is given (include-mode is how
@@ -2316,6 +2827,12 @@ class ExperientialMemory:
                     drop entries whose content_class is in the set. None-VISIBLE:
                     untagged entries are KEPT. Empty/None (default) excludes
                     nothing.
+            lived: If True, keep only entries of the lived layer (the owner's
+                    own account), as lived.is_lived defines it; the rule lives in
+                    that one function. Applied in the scan loop with the other
+                    filters, on the raw stored entry, so total_matched,
+                    truncated and continuation describe the filtered set and it
+                    combines with every other filter. Default False.
 
             Phase 1 SCOPE (Option B): the content_class filter lives on
             recall_insights ONLY. The sibling read paths — load_entries, the
@@ -2333,11 +2850,25 @@ class ExperientialMemory:
             persisted). With no ledger records the output is byte-identical
             to pre-v1.7.0 behavior.
         """
-        # Resolve since_last_reflection — inhabitant interface for date filtering
+        # DATE BOUNDS ARE MOMENTS, NOT TEXT (2026-12-01). Each bound is read
+        # once, here, before anything is read: a bound with "Z" or an offset is
+        # that moment; one without a zone is on the owner's local clock
+        # (instants.local_tz); a partial end bound keeps its whole final unit
+        # (the old prefix rule). An unreadable bound raises ValueError naming
+        # it, so a typo is refused instead of silently widening the window.
+        # Resolve since_last_reflection — inhabitant interface for date filtering.
+        # It overrides start_date, as before. The marker is a STORED stamp, so
+        # it is read by the stored-stamp rule (instants.stamp_instant), not as
+        # a caller's bound, and stays inclusive.
+        lower = None
         if since_last_reflection:
             last = self.last_reflection_timestamp()
             if last:
-                start_date = last
+                start_date = None
+                lower = stamp_instant(last)
+        if start_date:
+            lower = bound_instant(start_date, end=False)
+        upper = bound_instant(end_date, end=True) if end_date else None
 
         insights = []
         partial_reasons: list[str] = []
@@ -2435,15 +2966,18 @@ class ExperientialMemory:
                                 continue
                             if include_classes is not None and entry_class not in include_classes:
                                 continue
-                            ts = insight.get("timestamp", "")
-                            if start_date and ts < start_date:
+                            # The lived layer (lived.is_lived, the one rule).
+                            if lived and not is_lived(insight):
                                 continue
-                            # Inclusive upper bound: a partial end_date like
-                            # "2026-06-12" must include the whole final day,
-                            # so timestamps that extend the bound string
-                            # (prefix match) are kept rather than dropped by
-                            # the lexicographic compare.
-                            if end_date and ts > end_date and not ts.startswith(end_date):
+                            # The window compares the entry's MOMENT
+                            # (instants.stamp_instant): an unreadable stamp
+                            # sits at the oldest end, so a start bound
+                            # leaves it out and an end bound keeps it, as the
+                            # old text compare did for an empty stamp.
+                            moment = stamp_instant(insight.get("timestamp"))
+                            if lower is not None and moment < lower:
+                                continue
+                            if upper is not None and moment >= upper:
                                 continue
                             # Text search: match any query term (len>=3) in content or domain
                             if query_terms:
@@ -2464,19 +2998,23 @@ class ExperientialMemory:
                             corrupt_lines += 1
                             continue
 
-        # Sort by the requested order.
+        # Sort by the requested order, on the MOMENT each stamp names, never
+        # its text (2026-12-01): "-05:00" and "+00:00" stamps interleave in
+        # true time order. _entry_order_key ends in the stamp text, domain and
+        # content, so equal moments keep one deterministic order and offset
+        # paging never repeats or skips a row.
         if order == "oldest":
-            insights.sort(key=lambda x: x.get("timestamp", ""), reverse=False)
+            insights.sort(key=_entry_order_key, reverse=False)
         elif order == "relevance" and query_terms:
-            # Primary: match_count descending; secondary: timestamp descending as tiebreak
+            # Primary: match_count descending; secondary: moment descending as tiebreak
             # (but recency boost is explicitly zero — only term-count drives rank).
             insights.sort(
-                key=lambda x: (x.get("_match_count", 0), x.get("timestamp", "")),
+                key=lambda x: (x.get("_match_count", 0), *_entry_order_key(x)),
                 reverse=True,
             )
         else:
-            # Default "newest" — sort by timestamp descending (backward-compatible).
-            insights.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+            # Default "newest" — moment descending (backward-compatible).
+            insights.sort(key=_entry_order_key, reverse=True)
 
         # Shared read-finalization tail (the single supersession
         # chokepoint — see finalize_read). Data-gated: zero ledger records,
@@ -2484,7 +3022,13 @@ class ExperientialMemory:
         # never hides); exclude_superseded drops pre-limit. Routing through
         # finalize_read instead of an inline copy means recall_insights and
         # load_entries fold supersession identically, in ONE place.
-        insights = finalize_read(insights, self.root, exclude_superseded=exclude_superseded)
+        ledger_report: dict = {}
+        insights = finalize_read(
+            insights,
+            self.root,
+            exclude_superseded=exclude_superseded,
+            ledger_report=ledger_report,
+        )
 
         # Capture total AFTER finalize_read, BEFORE slicing — the same rule
         # get_open_threads already follows for with_total. The function knows
@@ -2513,6 +3057,17 @@ class ExperientialMemory:
             partial_reasons.append("domain_no_match")
         if corrupt_lines:
             partial_reasons.append(f"corrupt_line_skipped:{corrupt_lines}")
+        # The supersession ledger's condition (record honesty, 2026-12-01):
+        # a damaged or missing ledger means an entry it retired may be among
+        # these items as current, so the read is not exact. Same fact as the
+        # per-entry key and the warning finalize_read gives.
+        if ledger_report.get("state") == "damaged":
+            lines = ledger_report.get("unreadable_lines")
+            partial_reasons.append(
+                f"supersession_ledger_damaged:{'file' if lines is None else lines}"
+            )
+        elif ledger_report.get("state") == "missing":
+            partial_reasons.append("supersession_ledger_missing")
         # "query_term_ignored" never fires here: every non-empty term is
         # applied (the <3-char silent drop is deleted, not renamed).
         return {
@@ -2559,7 +3114,11 @@ class ExperientialMemory:
         'reflection' tag in its metadata. close_session writes one.
         """
         reflection_dir = self.insights_dir / "reflection"
+        # The newest by MOMENT (instants.stamp_key), returned as the stored
+        # string. A marker stamped "-05:00" is later than a "+00:00" one whose
+        # text sorts after it.
         latest = None
+        latest_key = None
         if reflection_dir.exists():
             for jsonl_file in reflection_dir.glob("*.jsonl"):
                 with open(jsonl_file) as f:
@@ -2567,8 +3126,11 @@ class ExperientialMemory:
                         try:
                             insight = json.loads(line)
                             ts = insight.get("timestamp", "")
-                            if ts and (latest is None or ts > latest):
-                                latest = ts
+                            if not ts or not isinstance(ts, str):
+                                continue
+                            key = stamp_key(ts)
+                            if latest_key is None or key > latest_key:
+                                latest, latest_key = ts, key
                         except json.JSONDecodeError:
                             continue
         return latest
@@ -2617,7 +3179,7 @@ class ExperientialMemory:
                     if any(term in blob for term in terms):
                         learnings.append(learning)
 
-        learnings.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+        learnings.sort(key=lambda x: stamp_key(x.get("timestamp")), reverse=True)
         return learnings[:limit]
 
     def get_wisdom_digest(self, limit: int = 10) -> dict:
@@ -2645,7 +3207,7 @@ class ExperientialMemory:
                     except json.JSONDecodeError:
                         continue
 
-        entries.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+        entries.sort(key=lambda x: stamp_key(x.get("timestamp")), reverse=True)
         return entries[:limit]
 
     # -------------------------------------------------------------------------
@@ -2713,6 +3275,7 @@ class ExperientialMemory:
         """
         refuse_if_test_targets_live(self.archives_dir, store="chronicle/archives")
         timestamp = datetime.now(timezone.utc)
+        stamp = record_stamp(timestamp)  # stored: owner's local time; ids and names stay UTC
         session_id = session_id or f"session_{timestamp.strftime('%Y%m%d_%H%M%S')}"
 
         encoded = content.encode("utf-8")
@@ -2734,13 +3297,15 @@ class ExperientialMemory:
         group_dir.mkdir(parents=True, exist_ok=True)
         blob_path = group_dir / fname
         if not blob_path.exists():
-            with open(blob_path, "w", encoding="utf-8") as f:
-                f.write(content)
+            # Swapped in whole: a blob torn by a crash would otherwise stay
+            # torn forever, because this exists() check skips every later
+            # write of the same content (atomic_io).
+            replace_file_atomically(blob_path, content, encoding="utf-8")
 
         record = {
             "archive_id": sha256,
             "descriptor": descriptor,
-            "timestamp": timestamp.isoformat(),
+            "timestamp": stamp,
             "source": source,
             "source_id": source_id,
             "conversation_id": conversation_id,
@@ -2858,7 +3423,7 @@ class ExperientialMemory:
             return not (tag and tag not in (r.get("tags") or []))
 
         filtered = [r for r in records if keep(r)]
-        filtered.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+        filtered.sort(key=lambda x: stamp_key(x.get("timestamp")), reverse=True)
         return filtered[:limit]
 
 

@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import ClassVar
 
+from ..atomic_io import replace_file_atomically
 from ..grounding import GroundingResult, grounded_extract
 from .senders import SENDER_HALT_ALERT
 
@@ -388,7 +389,8 @@ class BaseDaemon(abc.ABC):
 
     def _save_state(self, state: DaemonState) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(
+        replace_file_atomically(
+            self.state_path,
             json.dumps(state.to_dict(), indent=2),
             encoding="utf-8",
         )

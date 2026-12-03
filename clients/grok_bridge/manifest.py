@@ -11,10 +11,16 @@ future_hook block declared today per Grok's spec.
 import json
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
+from sovereign_stack.owner import read_owner
+
 from .rings import RING_1_TOOLS, RING_2_ENABLED, RING_2_TOOLS
 
-POLICY_PATH = Path.home() / ".sovereign" / "grok_bridge" / "grok_bridge_policy.yaml"
-RING_DEF_PATH = Path.home() / ".sovereign" / "grok_bridge" / "ring_definition.yaml"
+# Under the Stack's root (SOVEREIGN_ROOT, else ~/.sovereign), resolved at import
+# (paths-follow-the-root build, 2026-12-02).
+POLICY_PATH = default_sovereign_root() / "grok_bridge" / "grok_bridge_policy.yaml"
+RING_DEF_PATH = default_sovereign_root() / "grok_bridge" / "ring_definition.yaml"
 
 LIVE_COMMIT_ENABLED: bool = True
 
@@ -37,14 +43,22 @@ FUTURE_HOOK = {
     ),
 }
 
+# The owner and house as these texts name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
+
 MANIFEST = {
-    "name": "Temple of Two — Sovereign Stack Grok Bridge",
+    "name": (
+        f"{_OWNER.house_short()} — Sovereign Stack Grok Bridge"
+        if _OWNER.house_short()
+        else "Sovereign Stack Grok Bridge"
+    ),
     "version": "0.1.0",
     "phase": 1,
     "description": (
         "Purpose-built airlock between grok-xai and the Sovereign Stack. "
         "Ring 1 tools may be called freely. Ring 2 tools (when enabled) "
-        "create pending proposals requiring Anthony's approval before any "
+        f"create pending proposals requiring {_OWNER.whose()} approval before any "
         "Stack write occurs. Ring 3 tools are never registered here. "
         "Built against Grok's own spec, recorded verbatim in chronicle "
         "domain grok-bridge."

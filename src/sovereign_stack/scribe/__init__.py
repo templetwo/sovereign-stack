@@ -1,7 +1,8 @@
 """The Sovereign Stack scribe — Sonnet 4.6 conversational liaison.
 
-Per SCRIBE_SPEC.md: a per-instance scribe spawned on every arriving
-instance's boot, greeting injected into where_did_i_leave_off output,
+Per SCRIBE_SPEC.md: a per-instance scribe spawned on an arriving
+instance's boot when SCRIBE_BOOT_GREETING asks for it (off by default since
+2.0.1), greeting injected into where_did_i_leave_off output,
 read-only on chronicle with encounter-note writeback, redaction layer
 required between chronicle content and the scribe's prompt cache.
 

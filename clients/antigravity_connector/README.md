@@ -60,7 +60,7 @@ python clients/antigravity_connector/sovereign_connector.py --call recall_insigh
 ```
 
 ### 3. The Honesty Contract: Writing (Ring 2)
-When writing to the stack (e.g., via `propose_insight`, `propose_learning`, `handoff`, `record_open_thread`, `comms_acknowledge`), the connector intercepts the call and **creates a pending proposal** under `~/.sovereign/antigravity_connector/pending_writes/`.
+When writing to the stack (e.g., via `propose_insight`, `propose_learning`, `handoff`, `record_open_thread`, `thread_touch`), the connector intercepts the call and **creates a pending proposal** under `~/.sovereign/antigravity_connector/pending_writes/`.
 
 A narrated action is not the action. **The interface MUST render the output as pending, awaiting Anthony's approval — never "saved", "recorded", or "done".**
 

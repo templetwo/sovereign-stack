@@ -38,6 +38,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 
 import _phase4_fixture as fx  # noqa: E402
+import pytest  # noqa: E402
+
+# The doors read the owner's name from the owner reader since 2026-12-01;
+# these tests pin the text as it read before, so they set the owner's own
+# values (tests/conftest.py, owner_as_today).
+pytestmark = pytest.mark.usefixtures("owner_as_today")
 
 GOLDEN_DIR = Path(__file__).parent / "goldens" / "phase4"
 DOORS = ("full", "foyer", "gentle")
@@ -53,7 +59,9 @@ class TestDoorEquivalence:
         rendered = fx.run_all_doors(root)
         for name in DOORS:
             got = fx.normalize(rendered[name], root)
-            golden = (GOLDEN_DIR / f"{name}.txt").read_text()
+            # Stamps as moments on both sides (Local Time Law, part 3, 2026-12-02):
+            # the doors now show stored times in the owner's local time.
+            golden = fx.canonical_moments((GOLDEN_DIR / f"{name}.txt").read_text())
             assert got == golden, (
                 f"{name} door diverged from the pristine golden "
                 f"(non-breaking violated). Run a diff of the normalized outputs."

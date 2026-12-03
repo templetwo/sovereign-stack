@@ -52,6 +52,8 @@ import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from sovereign_stack.provenance import default_sovereign_root
 from typing import Optional
 
 from bridge_core import register_token_validator
@@ -60,7 +62,7 @@ logger = logging.getLogger(__name__)
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-_OPENAI_DIR = Path.home() / ".sovereign" / "openai_bridge"
+_OPENAI_DIR = default_sovereign_root() / "openai_bridge"
 _OAUTH_DIR = _OPENAI_DIR / "oauth"
 _CODES_DIR = _OAUTH_DIR / "codes"
 _TOKENS_DIR = _OAUTH_DIR / "tokens"

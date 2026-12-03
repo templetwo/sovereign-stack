@@ -250,8 +250,12 @@ def test_static_fallback_still_serves_the_tools_it_can_describe():
 
     published = {tool.name: tool for tool in _minimal_ring1_fallback()}
 
-    # witness_boot is dispatched by this bridge and genuinely takes no arguments.
-    assert "witness_boot" in published
+    # witness_boot used to be asserted here as a bridge-local tool the fallback
+    # still serves. It is no longer published at this door (door-matches-house
+    # build, 2026-12-01: the server never had it and it described itself as not
+    # yet implemented), so the assertion moved to its opposite; my_toolkit is
+    # the connector-local tool this guard still holds to.
+    assert "witness_boot" not in published
     assert "my_toolkit" in published
     assert _required(published["inspect_claim"].inputSchema) == {"claim_id"}
 
@@ -348,19 +352,32 @@ def test_bridge_local_tools_are_not_shared_mutable_state():
     # The invariant that removed the KeyError: the set is derived, not declared.
     assert set(tool_adapter._LOCAL_RING1) == set(tool_adapter._BRIDGE_LOCAL_TOOLS)
 
-    first = tool_adapter._bridge_local_tool("witness_boot")
-    second = tool_adapter._bridge_local_tool("witness_boot")
-    assert first is not second
-    assert first.inputSchema is not second.inputSchema
+    # witness_boot, the one entry this guard was written around, left the table
+    # on 2026-12-01 (door-matches-house build); the table is empty and kept for
+    # the next tool this door answers itself. The guard is the builder's, so it
+    # is exercised on a made-up entry planted for this test only.
+    assert tool_adapter._BRIDGE_LOCAL_TOOLS == {}
+    planted = {
+        "made_up_local": {
+            "description": "made up",
+            "inputSchema": {"type": "object", "properties": {}, "required": []},
+        }
+    }
+    import pytest as _pytest
 
-    first.inputSchema["properties"]["injected"] = {"type": "string"}
-    assert (
-        "injected" not in tool_adapter._bridge_local_tool("witness_boot").inputSchema["properties"]
-    )
-    assert (
-        "injected"
-        not in tool_adapter._BRIDGE_LOCAL_TOOLS["witness_boot"]["inputSchema"]["properties"]
-    )
+    with _pytest.MonkeyPatch.context() as m:
+        m.setattr(tool_adapter, "_BRIDGE_LOCAL_TOOLS", planted)
+        first = tool_adapter._bridge_local_tool("made_up_local")
+        second = tool_adapter._bridge_local_tool("made_up_local")
+        assert first is not second
+        assert first.inputSchema is not second.inputSchema
+
+        first.inputSchema["properties"]["injected"] = {"type": "string"}
+        assert (
+            "injected"
+            not in tool_adapter._bridge_local_tool("made_up_local").inputSchema["properties"]
+        )
+        assert "injected" not in planted["made_up_local"]["inputSchema"]["properties"]
 
 
 def test_a_short_registry_publishes_what_it_holds_and_says_what_it_could_not(monkeypatch, caplog):
@@ -398,8 +415,16 @@ def test_a_short_registry_publishes_what_it_holds_and_says_what_it_could_not(mon
     assert "compass_check" not in projected
     assert "where_did_i_leave_off" in projected
     assert "recall_insights" in projected
-    assert "witness_boot" in projected
-    assert len(projected) > 30, sorted(projected)
+    # witness_boot was asserted here as "everything else stands"; it is not
+    # published at this door since 2026-12-01 (door-matches-house build).
+    assert "witness_boot" not in projected
+    # Was "len(projected) > 30". The version-2 retirement (2026-12-02) took
+    # twelve names out of CANONICAL_RING_1, leaving 23 remote names with the
+    # heartbeat (R15 A), so the floor
+    # is replaced by the exact set "everything else" means: every allowlisted
+    # remote name but the one the registry lacks.
+    assert set(projected) == set(tool_adapter._expected_remote_ring1()) - {"compass_check"}
+    assert len(projected) >= 20, sorted(projected)
 
     # It is not silent about what it dropped.
     messages = [r.getMessage() for r in caplog.records if r.name == ADAPTER_LOGGER]

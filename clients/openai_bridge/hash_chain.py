@@ -12,9 +12,13 @@ import json
 import logging
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 logger = logging.getLogger(__name__)
 
-AUDIT_DIR = Path.home() / ".sovereign" / "openai_bridge" / "audit"
+# The ChatGPT door's audit chain, under the Stack's root (SOVEREIGN_ROOT, else
+# ~/.sovereign), resolved at import (paths-follow-the-root build, 2026-12-02).
+AUDIT_DIR = default_sovereign_root() / "openai_bridge" / "audit"
 AUDIT_LOG = AUDIT_DIR / "audit.jsonl"
 
 

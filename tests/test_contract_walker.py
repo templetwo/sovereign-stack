@@ -388,6 +388,15 @@ def _hermetic_env():
 # ---------------------------------------------------------------------------
 
 _NORMALIZERS: list[tuple[re.Pattern, str]] = [
+    # The plain form of Sovereign Stack time that every door prints first
+    # (2026-12-01, Local Time Law part 6): the clock moves between the two runs.
+    (
+        re.compile(
+            r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [A-Z][a-z]+ "
+            r"\d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M [A-Za-z0-9+-]+"
+        ),
+        "<STACK_TIME_PLAIN>",
+    ),
     # ISO-8601 timestamps (with optional fraction / offset) before bare dates.
     (
         re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"),
@@ -431,19 +440,24 @@ def _normalize(payload: str, tmp_root: Path) -> str:
     return payload
 
 
-def _run_case(tool: str, extra_args: dict | None = None) -> str:
+def _run_case(tool: str, extra_args: dict | None = None, *, retained: bool = False) -> str:
     """Dispatch `tool` in a fresh hermetic env; return the normalized payload.
 
     Exceptions are part of the contract too: if omitting an argument raises
     where the explicit default does not (or vice versa, or a different
     error), the payloads differ and the walker fails.
+
+    ``retained=True`` reaches a tool that is retired from the published surface
+    but keeps its body (server.RETIRED_TOOLS), through _dispatch_registered_tool,
+    the way the retirement's own tests reach a retained body.
     """
+    dispatch = srv._dispatch_registered_tool if retained else srv._dispatch_tool
     with _hermetic_env() as tmp_root:
         args = _args_for(tool, tmp_root)
         if extra_args:
             args.update(extra_args)
         try:
-            result = asyncio.run(srv._dispatch_tool(tool, args))
+            result = asyncio.run(dispatch(tool, args))
             payload = _serialize(result)
         except Exception as exc:  # noqa: BLE001 — error equality IS the contract check
             payload = f"EXCEPTION {type(exc).__name__}: {exc}"
@@ -557,11 +571,17 @@ class TestRecallReflectionsDefaultPinned:
     The seed writes 2 unread + 1 confirmed reflection, so 'no filter
     applied' (the 20c00ce behavior: count=3) is observably different from
     the schema's promised default 'unread' (count=2).
+
+    RETIRED 2026-12-02 (version 2): recall_reflections is no longer published,
+    so a call through _dispatch_tool is refused before the body runs and the
+    two sides would compare two equal refusals. The body is retained, and these
+    pins now reach it through _dispatch_registered_tool (retained=True).
     """
 
     def test_no_args_equals_explicit_unread(self):
-        omitted = _run_case("recall_reflections")
-        explicit = _run_case("recall_reflections", {"ack_status": "unread"})
+        omitted = _run_case("recall_reflections", retained=True)
+        explicit = _run_case("recall_reflections", {"ack_status": "unread"}, retained=True)
+        assert not omitted.startswith("EXCEPTION"), omitted
         assert omitted == explicit, (
             "recall_reflections with no args must behave exactly like "
             "ack_status='unread' (the schema default). This is the 20c00ce regression."
@@ -569,7 +589,7 @@ class TestRecallReflectionsDefaultPinned:
 
     def test_no_args_returns_only_unread(self):
         with _hermetic_env() as _tmp_root:
-            result = asyncio.run(srv._dispatch_tool("recall_reflections", {}))
+            result = asyncio.run(srv._dispatch_registered_tool("recall_reflections", {}))
         data = json.loads(result[0].text)
         assert data["count"] == 2, (
             f"Expected the 2 seeded unread reflections, got count={data['count']} — "
@@ -581,9 +601,11 @@ class TestRecallReflectionsDefaultPinned:
         """Proves the seed makes the filter observable: 'all' must differ
         from the default, so the walker case above cannot pass vacuously."""
         with _hermetic_env() as _tmp_root:
-            result = asyncio.run(srv._dispatch_tool("recall_reflections", {"ack_status": "all"}))
+            result = asyncio.run(
+                srv._dispatch_registered_tool("recall_reflections", {"ack_status": "all"})
+            )
         data = json.loads(result[0].text)
         assert data["count"] == 3
-        assert _run_case("recall_reflections", {"ack_status": "all"}) != _run_case(
-            "recall_reflections"
+        assert _run_case("recall_reflections", {"ack_status": "all"}, retained=True) != _run_case(
+            "recall_reflections", retained=True
         )

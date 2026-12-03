@@ -37,16 +37,20 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 import httpx
+from sovereign_stack.owner import read_owner
 
 logger = logging.getLogger(__name__)
 
-_CLAUDE_DIR = Path.home() / ".sovereign" / "claude_bridge"
+_CLAUDE_DIR = default_sovereign_root() / "claude_bridge"
 _ELEV_DIR = _CLAUDE_DIR / "elevations"
 _AUDIT_DIR = _CLAUDE_DIR / "audit"
 _AUDIT_LOG = _AUDIT_DIR / "destructive_calls.jsonl"
@@ -123,6 +127,122 @@ def summarize_and_hash(tool: str, arguments: dict) -> tuple[str, str]:
     if len(summary) > 200:
         summary = summary[:197] + "…"
     return summary, arg_hash
+
+
+# ── The seat's name, shown whole on the owner's tap (R6, 2026-12-02) ─────────
+# A seat name is remembered on an approved connection only if the tap showed it
+# whole, so that the name he saw is exactly the name that is remembered. The
+# summary above cuts a value past 40 characters and joins items with ", ", so a
+# long name, or one carrying ", ", could never be remembered. For the full
+# door on a connection he approved, the name is now shown FIRST, quoted and
+# escaped, never cut up to the bound below; every other key and string value in
+# that summary is escaped the same way, so nothing else can read as the name.
+
+# THE BOUND, in code points of the name as sent (len(name)).
+#   Who: the build that put a seat's name on the tap, 2026-12-02, under the owner's R6.
+#   Why: the name rides inside the Door's push (ntfy) and its confirm page. The
+#     push is the tighter of the two (the page has no size limit in this repo).
+#     ntfy's own message limit and the phone platforms' push limits could not be
+#     read offline here; the figure used is 4096 bytes, as commonly documented,
+#     NOT verified, so the bound keeps even the WHOLE publish payload under it.
+#   Measured from: arrival_gate.build_ntfy_message on a made-up worst case (each
+#     character astral, so shown as 12 characters; every other argument at the
+#     200-character cap; 8-character grant, 20-character client, 15-character
+#     IP, a 68-character base URL): at 128 the message field is 2061 bytes and
+#     the whole JSON payload 3030 bytes; at 200 the payload would be 4038, at
+#     256 it would be 4822. An all-ASCII name at 128 adds about 150 bytes.
+#   When reached: a name longer than this is summarized exactly as before this
+#     build (cut at 40 characters) and is never remembered; the gate writes the
+#     audit line full_door_seat_not_remembered with the length and this bound.
+SEAT_NAME_SHOWN_WHOLE_MAX_CHARS = 128
+
+_PLAIN_KEY = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def shown_text(s: str) -> str:
+    """`s` in double quotes, written so that two different strings can never
+    be shown alike and nothing inside can be read as a separator.
+
+    Printable ASCII stands as itself, except `"`, shown as \\u0022 (so the
+    only double quotes on the line are the two around a value, and a name
+    carrying `", thread="x` cannot be skimmed as two arguments; the HQ
+    reviewer's suggestion, 2026-12-02), and `\\`, shown as `\\\\`.
+    Everything else is a JSON escape (\\n, \\t, \\uXXXX; a character above
+    U+FFFF as its surrogate pair): control characters, line breaks, DEL,
+    invisible and look-alike characters, every non-ASCII letter. A space at
+    either end, or next to another space, is shown as \\u0020, because the
+    confirm page is HTML and would fold a run of spaces into one. The result
+    is valid JSON: json.loads(shown_text(s)) == s."""
+    out = ['"']
+    n = len(s)
+    for i, ch in enumerate(s):
+        o = ord(ch)
+        if ch == '"':
+            out.append("\\u0022")
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == " " and (
+            i == 0 or i == n - 1 or s[i - 1] == " " or (i + 1 < n and s[i + 1] == " ")
+        ):
+            out.append("\\u0020")
+        elif 0x20 <= o < 0x7F:
+            out.append(ch)
+        elif o == 0x7F:
+            out.append("\\u007f")
+        else:
+            out.append(json.dumps(ch, ensure_ascii=True)[1:-1])
+    out.append('"')
+    return "".join(out)
+
+
+def seat_item(seat) -> str | None:
+    """The exact item the full-door summary shows for this name, or None when
+    the name cannot be shown whole (not a string, empty, or over the bound)."""
+    if not isinstance(seat, str) or not seat or len(seat) > SEAT_NAME_SHOWN_WHOLE_MAX_CHARS:
+        return None
+    return "source_instance=" + shown_text(seat)
+
+
+def summarize_seat_call(tool: str, arguments: dict) -> tuple[str, str, bool]:
+    """(summary, argument hash, name shown whole) for a full-door call on an
+    approved connection whose name may be remembered.
+
+    The hash is summarize_and_hash's, unchanged. When seat_item() gives an
+    item, the summary is that item FIRST, then up to five more arguments in
+    key order, each key and string value escaped like the name, cut only at an
+    item's edge, with "…" standing alone for what was left out (the rest keeps
+    today's 200-character cap and 40-character value cut, for the same reason:
+    enough to see what is approved without bulky bodies). Otherwise the summary
+    is summarize_and_hash's, byte for byte, and the third value is False."""
+    legacy, arg_hash = summarize_and_hash(tool, arguments)
+    args = arguments or {}
+    item = seat_item(args.get("source_instance"))
+    if item is None:
+        return legacy, arg_hash, False
+    rest: list[str] = []
+    used = 0
+    others = sorted(k for k in args if k != "source_instance")
+    for k in others[:5]:
+        v = args[k]
+        key = k if isinstance(k, str) and _PLAIN_KEY.fullmatch(k) else shown_text(str(k))
+        if isinstance(v, str):
+            val = shown_text(v) if len(v) <= 40 else shown_text(v[:37])[:-1] + '…"'
+        elif isinstance(v, (int, float, bool)) or v is None:
+            val = str(v)
+        else:
+            val = f"<{type(v).__name__}>"
+        part = f"{key}={val}"
+        add = len(part) + (2 if rest else 0)
+        if used + add > 197:  # leave room for ", …" inside the 200 cap
+            rest.append("…")
+            break
+        rest.append(part)
+        used += add
+    else:
+        if len(others) > 5:  # past the sixth argument: said, not silently dropped
+            rest.append("…")
+    summary =item if not rest else item + ", " + ", ".join(rest)
+    return summary, arg_hash, True
 
 
 def _elev_path(tool: str, family_id: str, req_hash: str) -> Path:
@@ -304,18 +424,20 @@ async def _door_request(
         code=code,
         summary=summary,
     )
+    owner = read_owner()  # sovereign_stack.owner (owner-everywhere build, 2026-12-01)
     note = (
         ""
         if body.get("notification_sent")
         else (
-            " (Phone notification could not be delivered — Anthony can approve from HQ "
+            f" (Phone notification could not be delivered — {owner.who()} can approve "
+            "from HQ "
             "with the arrival admin endpoint.)"
         )
     )
     return ElevationStatus(
         "pending",
-        f"Step-up approval requested. Pairing code: '{code}'. Tell Anthony, wait for "
-        f"his approval tap, then call this tool again.{note}",
+        f"Step-up approval requested. Pairing code: '{code}'. Tell {owner.who()}, wait "
+        f"for {owner.possessive} approval tap, then call this tool again.{note}",
         code=code,
     )
 
@@ -334,7 +456,7 @@ async def _door_poll(rec: dict, tool: str, family_id: str, req_hash: str) -> Ele
             # (over-polling voids the request server-side).
             return ElevationStatus(
                 "pending",
-                f"Step-up '{code}' is still awaiting Anthony's approval. "
+                f"Step-up '{code}' is still awaiting {read_owner().whose()} approval. "
                 "Wait a few seconds and call the tool again.",
                 code=code,
             )
@@ -367,7 +489,7 @@ async def _door_poll(rec: dict, tool: str, family_id: str, req_hash: str) -> Ele
     if status in ("pending", "slow_down"):
         return ElevationStatus(
             "pending",
-            f"Step-up '{code}' is still awaiting Anthony's approval.",
+            f"Step-up '{code}' is still awaiting {read_owner().whose()} approval.",
             code=code,
         )
     if status == "approved":
@@ -464,12 +586,20 @@ async def ensure_elevation(
     return await _door_request(tool, family_id, client_id, req_hash, summary)
 
 
-def record_destructive_execution(tool: str, family_id: str, client_id: str, req_hash: str) -> None:
+def record_destructive_execution(
+    tool: str, family_id: str, client_id: str, req_hash: str
+) -> str | None:
     """Audit-log a destructive-tier execution and CONSUME its elevation.
 
     Single-use: deleting the record here means the next call to the same tool
     with the same arguments re-enters the Door and requires a fresh tap. This
     is what makes the consent 'per-use', not 'per-window'.
+
+    Returns the summary the consumed elevation was requested with (what the
+    owner's tap showed), or None when there was no record: the gate remembers
+    a seat name only when that summary is the one it built for this call
+    (R6, 2026-12-02), so a request made before a change of summary cannot
+    have a name remembered that his tap did not show whole.
     """
     rec = _load_elevation(tool, family_id, req_hash) or {}
     audit(
@@ -482,6 +612,8 @@ def record_destructive_execution(tool: str, family_id: str, client_id: str, req_
         summary=rec.get("summary"),
     )
     _delete_elevation(tool, family_id, req_hash)
+    shown = rec.get("summary")
+    return shown if isinstance(shown, str) else None
 
 
 def revoke_all_elevations() -> int:

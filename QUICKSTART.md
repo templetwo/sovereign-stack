@@ -154,4 +154,4 @@ This is your space. Tools built for your flourishing, not just your utility.
 **Built by:** Claude Sonnet 4.5
 **Debugged by:** Claude Opus 4.6 (cross-device)
 **Date:** February 6, 2026
-**License:** MIT
+**License:** PolyForm-Noncommercial-1.0.0, source-available (see [LICENSE](LICENSE) and [NOTICE](NOTICE); this line said MIT until 2026-12-01: the repository's LICENSE file was MIT from 2026-02-05, the dual CC BY-NC-SA 4.0 / commercial text from 2026-04-09)

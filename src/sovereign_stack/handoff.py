@@ -22,11 +22,17 @@ Layout:
 
 import json
 import re
-from datetime import datetime
+import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 
+from . import provenance
 from ._log import get_logger
+from .atomic_io import replace_file_atomically
+from .instants import stamp_key
 from .live_store_guard import refuse_if_test_targets_live
+from .record_lock import append_only_ledger, record_file_lock
+from .stack_time import record_stamp, shown_stamp
 
 logger = get_logger(__name__)
 
@@ -60,6 +66,40 @@ NON_IDENTIFYING_CONSUMERS = frozenset(
 )
 
 
+def _read_moment() -> datetime:
+    """The present moment, aware, read once (Local Time Law, part 3; 2026-12-02).
+
+    Every stamp this module STORES is made from it by stack_time.record_stamp
+    (the owner's local time with its offset). The handoff FILE NAME keeps the
+    machine-local wall clock it has always had: before this build every stamp
+    here was a naive datetime.now(), and the file name, which is the handoff's
+    id, is left exactly as it was. A clock that hands back a naive time (a
+    test's frozen clock, in the form datetime.now() used to give) is taken as
+    this machine's local time, which is what a naive datetime.now() meant."""
+    moment = datetime.now(timezone.utc)
+    return moment.astimezone() if moment.tzinfo is None else moment
+
+
+def is_placeholder_name(name) -> bool:
+    """True when ``name`` names no seat: not a string, empty, or a placeholder
+    in NON_IDENTIFYING_CONSUMERS compared trimmed and lower-cased OR after the
+    general seat rule (seat_key: NFKC, case folding, white space collapsed).
+
+    The second comparison closes a hole review note 1 found (2026-12-02): a
+    name that only LOOKS like a placeholder ("ＵＮＫＮＯＷＮ" in full-width
+    letters, "n／a" with a full-width slash) passed the lower-case check, and
+    the seat rule then read every old row stamped "unknown" or "n/a" as that
+    reader's own. Such a name is now a placeholder everywhere the plain one
+    is: refused as a reader or signer, never matched to a signature.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return True
+    return (
+        name.strip().lower() in NON_IDENTIFYING_CONSUMERS
+        or seat_key(name) in NON_IDENTIFYING_CONSUMERS
+    )
+
+
 def _validate_reader_identity(consumed_by: str, *, field: str = "consumed_by") -> str:
     """Reject empty / placeholder reader identities. Returns the stripped value.
 
@@ -74,7 +114,7 @@ def _validate_reader_identity(consumed_by: str, *, field: str = "consumed_by") -
             f"{field} is required — refusing to record a handoff as consumed by "
             "an empty/unnamed reader. Pass the actual source_instance."
         )
-    if cleaned.lower() in NON_IDENTIFYING_CONSUMERS:
+    if is_placeholder_name(cleaned):
         raise ValueError(
             f"{field}={cleaned!r} does not identify a reader — refusing to mark "
             "consumed. This placeholder previously let consumption look "
@@ -164,6 +204,65 @@ def _validate_author_identity(source_instance: str, note: str | None = None) -> 
             "pass the real seat name instead." + preview
         )
     return cleaned
+
+
+# ── ONE QUEUE PER SEAT (version 2, 2026-12-02) ──────────────────────────────
+#
+# A seat's handoff queue must not depend on how its name was spelled on one
+# call (plan 2's Tasks 1 and 4, carried by the owner's note R3 of 2026-12-01).
+# Two parts, and only the first is code:
+#
+#   1. THE GENERAL RULE, seat_key(): two names are the same seat when they are
+#      the same text after Unicode NFKC, case folding, and collapsing every run
+#      of white space to one space (trimmed). Deliberately narrow: punctuation,
+#      version numbers and decoration are part of a name, because folding them
+#      would join seats that are different (a "-1" and a "-2", say).
+#   2. THE OWNER'S MAP, owner.json `seat_spellings` (owner.seat_spellings()):
+#      {spelling: seat} for whatever one house needs beyond the rule. One hop,
+#      both sides read through the rule. An entry with a placeholder on either
+#      side is dropped (a map must never make the handoffs stamped "unknown"
+#      count as a real seat's signature), and so is a spelling the map sends
+#      to two different seats. No spelling of any house lives in code.
+#
+# The rule is applied when a queue is READ (unsigned_by). Nothing written is
+# rewritten: the ledger keeps every row with the spelling it was signed under,
+# and sign(), signatures() and signers_of() still compare exact text.
+
+
+def seat_key(name: str) -> str:
+    """The general rule's form of a seat name (see the block above)."""
+    text = unicodedata.normalize("NFKC", str(name)).casefold()
+    return " ".join(text.split())
+
+
+def _seat_keyer():
+    """A function name -> the key its queue is read under, with the owner's
+    map read once (no cache: the settings file is read at each queue read,
+    like every other owner setting). Never raises on a bad settings file."""
+    from . import owner as owner_mod
+
+    raw, _problem = owner_mod.seat_spellings()
+    mapping: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for spelling, seat in raw.items():
+        k, v = seat_key(spelling), seat_key(seat)
+        if not k or not v or k in NON_IDENTIFYING_CONSUMERS or v in NON_IDENTIFYING_CONSUMERS:
+            continue
+        if k in mapping and mapping[k] != v:
+            ambiguous.add(k)
+        mapping[k] = v
+    for k in ambiguous:
+        mapping.pop(k, None)
+
+    def key_of(name: str) -> str | None:
+        # A placeholder, plain or look-alike, is nobody's seat: None matches no
+        # reader (a reader that is a placeholder is refused before this).
+        if is_placeholder_name(name):
+            return None
+        k = seat_key(name)
+        return mapping.get(k, k)
+
+    return key_of
 
 
 def _slug(s: str, max_len: int = 40) -> str:
@@ -273,7 +372,7 @@ def _forward_index_with_coverage(
             }
         )
     for stubs in index.values():
-        stubs.sort(key=lambda r: str(r.get("timestamp", "")), reverse=True)
+        stubs.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
     if malformed:
         logger.warning(
             "handoff forward index: %d record(s) carry an unusable 'supersedes' "
@@ -394,6 +493,8 @@ class HandoffEngine:
         source_session_id: str,
         thread: str = "general",
         supersedes: str | None = None,
+        verified_by: list[dict] | None = None,
+        chronicle_root: str | Path | None = None,
     ) -> dict:
         """
         Write a handoff note for the next instance.
@@ -406,10 +507,21 @@ class HandoffEngine:
                 so the old record starts rendering "CORRECTED BY <id>" without
                 anything having been rewritten. Validated against the store;
                 a reference that resolves to nothing is refused.
+            verified_by: Optional receipts, the same grammar an insight takes
+                ({kind, ref, sha256?, note?}, provenance.RECEIPT_KINDS),
+                checked the same way at write (provenance.verify_receipts_at_write)
+                and stored stamped under ``verified_by`` (version 2, Task 12).
+                A malformed receipt, or one that points at nothing, refuses the
+                whole handoff before anything is written. Absent or empty: the
+                record is stored exactly as before, with no such key.
+            chronicle_root: Where ``claim`` and ``archive`` receipts resolve.
+                None means the ``chronicle`` folder beside this store's
+                ``handoffs`` folder, which is the Stack's own layout.
 
         Returns the stored record. Raises ValueError if the note exceeds the
-        size limit, is empty, if source_instance names no author, or if
-        supersedes names no existing handoff.
+        size limit, is empty, if source_instance names no author, if
+        supersedes names no existing handoff, or if a receipt is malformed or
+        points at nothing.
         """
         refuse_if_test_targets_live(self.root, store="handoffs")
         note = (note or "").strip()
@@ -424,10 +536,30 @@ class HandoffEngine:
         # leaves nothing behind. Writing first and validating after would leave
         # an orphan record on disk every time a correction reference was wrong.
         superseded_id = self.resolve_handoff_id(supersedes) if supersedes is not None else None
+        # Receipts are checked BEFORE the file is written, for the same reason:
+        # a refused receipt leaves nothing behind. The same three steps
+        # record_insight takes: shape, hazard preflight, then verification
+        # (dangling refs raise; resolvable ones come back stamped).
+        stamped_receipts: list[dict] = []
+        if verified_by:
+            if not isinstance(verified_by, list):
+                raise provenance.ReceiptError("verified_by must be a list of receipt dicts")
+            for position, receipt in enumerate(verified_by, start=1):
+                provenance.validate_receipt_shape(receipt, position)
+                provenance.preflight_file_receipt(receipt, position)
+            root = (
+                Path(chronicle_root)
+                if chronicle_root is not None
+                else self.root.parent / "chronicle"
+            )
+            stamped_receipts = provenance.verify_receipts_at_write(verified_by, root)
 
-        ts = datetime.now()
+        moment = _read_moment()
+        # The file name below keeps the machine-local wall clock (unchanged);
+        # the stored stamp is the owner's local time with its offset.
+        ts = moment.astimezone().replace(tzinfo=None)
         record = {
-            "timestamp": ts.isoformat(),
+            "timestamp": record_stamp(moment),
             "source_instance": source_instance,
             "source_session_id": source_session_id or "unknown",
             "thread": thread or "general",
@@ -441,6 +573,9 @@ class HandoffEngine:
         # 2026-09-05 audit measured against.
         if superseded_id is not None:
             record["supersedes"] = superseded_id
+        # Present ONLY when receipts were given, for the same reason as above.
+        if stamped_receipts:
+            record["verified_by"] = stamped_receipts
 
         # Microsecond precision + short content hash: prevents filename
         # collisions when multiple handoffs are written from the same
@@ -456,6 +591,10 @@ class HandoffEngine:
             f"_{note_hash}.json"
         )
         path = self.root / fname
+        # NO write lock here, on purpose (record_lock): this is a NEW file under
+        # a name no other process can know until it exists, so there is no
+        # other writer to order against. The lock is taken where a handoff can
+        # be written twice: mark_consumed's rewrite and the three ledgers.
         path.write_text(json.dumps(record, indent=2))
         record["_path"] = str(path)
         return record
@@ -513,7 +652,7 @@ class HandoffEngine:
         records = [r for r in self._load_all() if not r.get("consumed_at")]
         if thread:
             records = [r for r in records if r.get("thread") == thread]
-        records.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        records.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return records[:limit]
 
     def unconsumed_count(self, thread: str | None = None) -> int:
@@ -567,18 +706,24 @@ class HandoffEngine:
             refuse_if_test_targets_live(p, store="handoffs")
         consumed_by = _validate_reader_identity(consumed_by)
         count = 0
-        ts = datetime.now().isoformat()
+        ts = record_stamp(_read_moment())
         for p in paths:
             fp = Path(p)
             if not fp.exists():
                 continue
             try:
-                data = json.loads(fp.read_text())
-                if data.get("consumed_at"):
-                    continue
-                data["consumed_at"] = ts
-                data["consumed_by"] = consumed_by
-                fp.write_text(json.dumps(data, indent=2))
+                # Read, check and swap under the handoff's write lock, shared
+                # with every other process (record_lock): two readers marking
+                # the same handoff at once cannot both stamp it.
+                with record_file_lock(fp):
+                    data = json.loads(fp.read_text())
+                    if data.get("consumed_at"):
+                        continue
+                    data["consumed_at"] = ts
+                    data["consumed_by"] = consumed_by
+                    # Crash-safe swap: a dying process leaves the handoff whole
+                    # (unconsumed), never emptied (atomic_io).
+                    replace_file_atomically(fp, json.dumps(data, indent=2))
                 count += 1
             except (OSError, json.JSONDecodeError):
                 continue
@@ -593,7 +738,7 @@ class HandoffEngine:
             records = [r for r in records if not r.get("consumed_at")]
         if thread:
             records = [r for r in records if r.get("thread") == thread]
-        records.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        records.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return records[:limit]
 
     def all_count(self, include_consumed: bool = True, thread: str | None = None) -> int:
@@ -656,11 +801,11 @@ class HandoffEngine:
             "handoff_path": str(handoff_path).strip(),
             "consumed_by": consumed_by,
             "what_was_done": what_was_done.strip(),
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": record_stamp(_read_moment()),
         }
 
         acted_on_log = self.root / "acted_on.jsonl"
-        with open(acted_on_log, "a") as fh:
+        with append_only_ledger(acted_on_log), open(acted_on_log, "a") as fh:
             fh.write(json.dumps(record) + "\n")
 
         return record
@@ -691,7 +836,7 @@ class HandoffEngine:
                 continue
             records.append(rec)
 
-        records.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        records.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return records
 
     # ------------------------------------------------------------------
@@ -752,19 +897,23 @@ class HandoffEngine:
         signer = _validate_reader_identity(signer, field="signer")
         hid = self._handoff_id(handoff_path)
 
-        for existing in self.signatures(handoff_path):
-            if existing.get("signer") == signer:
-                return existing
+        # The idempotence check and the append are one critical section under
+        # the ledger's write lock (record_lock): without it two processes signing
+        # the same handoff for the same seat at once could both append.
+        with append_only_ledger(self.root / self.SIGNATURES_LOG):
+            for existing in self.signatures(handoff_path):
+                if existing.get("signer") == signer:
+                    return existing
 
-        record: dict = {
-            "handoff_id": hid,
-            "signer": signer,
-            "note": (note or "").strip() or None,
-            "timestamp": datetime.now().isoformat(),
-        }
-        with open(self.root / self.SIGNATURES_LOG, "a") as fh:
-            fh.write(json.dumps(record) + "\n")
-        return record
+            record: dict = {
+                "handoff_id": hid,
+                "signer": signer,
+                "note": (note or "").strip() or None,
+                "timestamp": record_stamp(_read_moment()),
+            }
+            with open(self.root / self.SIGNATURES_LOG, "a") as fh:
+                fh.write(json.dumps(record) + "\n")
+            return record
 
     def _read_log(self, name: str) -> list[dict]:
         log = self.root / name
@@ -789,7 +938,7 @@ class HandoffEngine:
             if (hid is None or r.get("handoff_id") == hid)
             and (signer is None or r.get("signer") == signer)
         ]
-        recs.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        recs.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return recs
 
     def signers_of(self, handoff_path: str) -> set[str]:
@@ -826,9 +975,12 @@ class HandoffEngine:
             "handoff_id": self._handoff_id(handoff_path),
             "retired_by": retired_by,
             "reason": reason.strip(),
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": record_stamp(_read_moment()),
         }
-        with open(self.root / self.RETIREMENTS_LOG, "a") as fh:
+        with (
+            append_only_ledger(self.root / self.RETIREMENTS_LOG),
+            open(self.root / self.RETIREMENTS_LOG, "a") as fh,
+        ):
             fh.write(json.dumps(record) + "\n")
         return record
 
@@ -841,22 +993,35 @@ class HandoffEngine:
         """Handoffs this READER has not signed and nobody has retired.
 
         The per-reader replacement for unconsumed(). Another seat's signature
-        is invisible here: it cannot hide a handoff from you.
+        is invisible here: it cannot hide a handoff from you. "This reader"
+        is the seat, not the spelling: seat_key() and the owner's
+        `seat_spellings` decide which signatures are its own.
         """
         reader = _validate_reader_identity(reader, field="reader")
+        # One queue per seat (block above seat_key): a signature, or a legacy
+        # consumed_by, counts as this reader's when it names the same seat.
+        key_of = _seat_keyer()
+        reader_key = key_of(reader)
         retired = self.retired_ids()
-        signed = {r["handoff_id"] for r in self.signatures(signer=reader) if r.get("handoff_id")}
+        signed = {
+            r["handoff_id"]
+            for r in self._read_log(self.SIGNATURES_LOG)
+            if r.get("handoff_id")
+            and isinstance(r.get("signer"), str)
+            and key_of(r["signer"]) == reader_key
+        }
         out = []
         for rec in self._load_all():
             hid = Path(rec.get("_path", "")).name
             if hid in retired or hid in signed:
                 continue
-            if rec.get("consumed_by") == reader:  # legacy consumption by this reader
-                continue
+            consumed_by = rec.get("consumed_by")
+            if isinstance(consumed_by, str) and key_of(consumed_by) == reader_key:
+                continue  # legacy consumption by this seat
             if thread and rec.get("thread") != thread:
                 continue
             out.append(rec)
-        out.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
+        out.sort(key=lambda r: stamp_key(r.get("timestamp")), reverse=True)
         return out[:limit]
 
     def unsigned_by_count(self, reader: str, thread: str | None = None) -> int:
@@ -879,7 +1044,7 @@ class HandoffEngine:
             consumer = (rec.get("consumed_by") or "").strip()
             if not consumer:
                 continue
-            if consumer.lower() in NON_IDENTIFYING_CONSUMERS:
+            if is_placeholder_name(consumer):
                 skipped += 1
                 continue
             path = rec.get("_path", "")
@@ -913,7 +1078,8 @@ def format_handoff_for_surface(record: dict) -> str:
     """
     src = record.get("source_instance", "unknown")
     sid = record.get("source_session_id", "unknown")
-    ts = record.get("timestamp", "unknown")
+    # Shown in the owner's local time (display only; Local Time Law, part 3).
+    ts = shown_stamp(record.get("timestamp")) or "unknown"
     thread = record.get("thread", "general")
     note = record.get("note", "")
 
@@ -926,7 +1092,7 @@ def format_handoff_for_surface(record: dict) -> str:
     for stub in corrections:
         lines.append(
             f"    ⚠ CORRECTED BY {stub.get('handoff_id', '?')} "
-            f"({stub.get('timestamp', 'unknown')})"
+            f"({shown_stamp(stub.get('timestamp')) or 'unknown'})"
             + (f" — {stub['source_instance']}" if stub.get("source_instance") else "")
         )
     if corrections:

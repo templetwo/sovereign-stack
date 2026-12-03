@@ -16,6 +16,7 @@ The scribe is no longer a per-instance ephemeral agent. It is ONE durable reside
 - `SCRIBE_MODEL`: model identifier (default `claude-sonnet-4-6`).
 - `SCRIBE_MAX_TOKENS`: ask_scribe response ceiling (default 32000).
 - `SCRIBE_GREETING_MAX_TOKENS`: boot greeting brevity cap (default 1500).
+- `SCRIBE_BOOT_GREETING`: whether `where_did_i_leave_off` runs the boot greeting at all (default OFF since 2.0.1; only `on`, `1`, `true` or `yes`, any case, turn it on). Off means no greeting session, no model client, no model call and no SCRIBE block in the boot. The greeting calls a paid outside service when a key is present. The original design below greeted every arriving instance; that is no longer the default.
 - `SCRIBE_CONTEXT_TTL_MINUTES`: chronicle context cache TTL (default 45 minutes).
 
 **Critical constraint:** uvicorn must run with `workers=1` (the default; never override). The resident scribe is an in-memory module-level singleton and will not coordinate across multiple workers. SSE startup logs "scribe resident requires uvicorn workers=1 (singleton in-memory)".

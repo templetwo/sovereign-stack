@@ -332,10 +332,17 @@ class TestModelFamily:
         same breath, so the change is visible here and not only in the new
         file.
         """
-        assert _model_family("gemini-2-flash") is None
-        assert _model_family("mistral-large") is None
-        assert _model_family("llama-4-scout") is None
-        assert _model_family("gptx-1") is None  # merely starts with the letters
+        # CHANGED ON PURPOSE 2026-12-02 (the owner's ruling R5: a line for
+        # every model, "and any other family a seat names"). These vendors now
+        # get their own line by the general rule; what still resolves to None
+        # is a name the rule cannot read (a digit in the first part, capitals,
+        # decoration, a placeholder). Each line is its own, never another's.
+        assert _model_family("gemini-2-flash") == "gemini"
+        assert _model_family("mistral-large") == "mistral"
+        assert _model_family("llama-4-scout") == "llama"
+        assert _model_family("gptx-1") == "gptx"  # its own line, not gpt
+        assert _model_family("llama3-70b") is None
+        assert _model_family("Gemini-2-flash") is None
         # The recognised OpenAI line — the assertion this test used to make in
         # reverse.
         assert _model_family("gpt-4-turbo") == "gpt"

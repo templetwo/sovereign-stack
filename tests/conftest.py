@@ -66,6 +66,195 @@ import pytest
 os.environ.setdefault("HQ_PUSH_DISABLED", "1")
 
 
+# ── NO TEST READS OR WRITES THE LIVE RECORD (housekeeping build, 2026-12-02) ─
+#
+# Two halves, both here at conftest import, before pytest collects one module.
+#
+# (1) THE TESTS' HOME APPLIES BEFORE IMPORT. Many modules bind their store at
+# import: server.py builds DEFAULT_ROOT from SOVEREIGN_ROOT or Path.home(), then
+# LOADS the spiral state and makes six folders under it; the connectors' OAuth
+# and elevation modules make and chmod folders under Path.home()/.sovereign;
+# bridge, metabolism, comms, policies and others hold Path.home() paths. A test
+# collected after that inherited the real root, and the per-store guards below
+# only ever covered writes. So HOME points at a folder made for this run, and
+# any SOVEREIGN_* variable naming the live root is dropped: every import-time
+# binding lands in the run's own folder. Chosen over teaching each module to
+# read its root when called, because it is one place and changes no running
+# code (plan 2 of October, Tasks 18 and 19).
+#
+# (2) THE TOUCH GUARD (live_store_guard.install_touch_guard): an audit hook
+# that fails any test, or the collection of any module, that opens, lists,
+# makes, renames, removes or chmods a path under the live root, naming the test
+# and the path. The live root comes from the password database, which HOME does
+# not move. SOVEREIGN_TEST_TOUCH_GUARD=report records without raising, to list
+# every offender in one run; each still fails at its teardown.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+
+from sovereign_stack import live_store_guard as _lsg  # noqa: E402
+
+_SUITE_HOME = Path(tempfile.mkdtemp(prefix="sovereign-suite-home-"))
+_atexit.register(_shutil.rmtree, _SUITE_HOME, ignore_errors=True)
+_lsg.redirect_home_for_tests(_SUITE_HOME)
+_lsg.install_touch_guard(raise_on_touch=os.environ.get("SOVEREIGN_TEST_TOUCH_GUARD") != "report")
+# The real account home and live root, for the guards below that measure or
+# refuse the live store itself. Never derived from HOME, which now points above.
+_REAL_HOME = _lsg._account_home()
+
+# THE CONSOLE'S WATCHER THREAD NEVER STARTS IN THE SUITE (2026-12-02).
+# dashboard_web.serve() starts _watcher_loop once per process, and it then runs
+# until the process exits: every two seconds it probes connectivity.ENDPOINTS
+# (the live SSE server, the live bridge and the public heartbeat) and asks
+# launchctl about each launchd job it watches. The port survey (scripts/port_survey) found
+# it doing exactly that from the first test that built a console server to the
+# end of every Stack run, charged to whichever test happened to be running.
+# No test reads what the watcher gathers; the routes the console tests drive
+# are served by the handler without it. Marked started here, before any test
+# can call serve(), so it is never launched; the network half of the touch
+# guard fails any test that reaches a live port all the same.
+from sovereign_stack import dashboard_web as _dashboard_web  # noqa: E402
+
+_dashboard_web._watcher_started = True
+
+# THE CONSOLE'S PROBES NEVER LEAVE THE PROCESS, EVEN BETWEEN TESTS (same build).
+# A console test that opens /events leaves a handler thread behind: it builds a
+# snapshot every three seconds until its next write fails, i.e. once or twice
+# AFTER its test has ended and that test's monkeypatches are undone. The survey
+# caught those late snapshots probing the live SSE server, bridge and public
+# heartbeat through connectivity._http_probe and the bridge-heartbeat reader,
+# charged to whichever test ran next. So both seams are closed for the whole
+# process, not per test: the readers' own switch is set here as well as in
+# _no_live_dashboard_probes below (a test that deletes it gets it back after),
+# and _http_probe answers "down" for the health addresses connectivity.ENDPOINTS
+# names and for any live service port, without a socket. Any other address
+# reaches the real function, and a test that patches _http_probe itself wins.
+os.environ.setdefault("SOVEREIGN_DASHBOARD_NO_EXTERNAL_PROBES", "1")
+
+from sovereign_stack import connectivity as _connectivity  # noqa: E402
+
+_LIVE_HEALTH_URLS = frozenset(e.health_url for e in _connectivity.ENDPOINTS if e.health_url)
+_real_http_probe = _connectivity._http_probe
+
+
+def _suite_http_probe(url: str, timeout: float = 2.0) -> dict:
+    from urllib.parse import urlsplit
+
+    try:
+        port = urlsplit(url).port
+    except ValueError:
+        port = None
+    if url in _LIVE_HEALTH_URLS or port in _lsg.LIVE_SERVICE_PORTS:
+        return {
+            "http_status": None,
+            "body": "",
+            "error": "url_error: the test suite never probes a live service (tests/conftest.py)",
+        }
+    return _real_http_probe(url, timeout=timeout)
+
+
+_connectivity._http_probe = _suite_http_probe
+
+
+@pytest.fixture(autouse=True)
+def _no_test_touches_the_live_record():
+    """Defined first, so it is set up first and torn down last."""
+    _lsg.begin_test()
+    yield
+    message = _lsg.end_test()
+    if message:
+        pytest.fail(message, pytrace=False)
+
+
+def pytest_collectstart(collector):
+    _lsg.set_touch_phase(f"collecting {collector.nodeid or collector.path}")
+
+
+def pytest_collection_finish(session):
+    _lsg.set_touch_phase("between tests")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    message = _lsg.session_report()
+    if message:
+        session.config.get_terminal_writer().line("\n" + message, red=True)
+        if session.exitstatus == 0:
+            session.exitstatus = 1
+
+
+# ── NO TEST READS THE REAL OWNER SETTINGS (owner-everywhere build, 2026-12-01) ─
+#
+# The owner reader (sovereign_stack.owner) resolves owner.json under
+# SOVEREIGN_ROOT, else ~/.sovereign, at every call. A shell that exports
+# SOVEREIGN_ROOT (or a home holding a real owner.json) therefore handed the
+# real owner's words to every test that did not set its own root: measured on
+# 6796640, two start_here tests compared a door run under run_door (fixture
+# root, "them") with text built outside it (real root, "him") and failed.
+#
+# The fix is HERE, at conftest import, before any test module imports
+# sovereign_stack.server: texts built ONCE AT IMPORT (the MCP instructions, the
+# tool descriptions, the connectors' manifests) are then built from the empty
+# root too. The reader's root resolver is replaced: a SOVEREIGN_ROOT that a
+# test or run_door sets is honoured; an unset one, or one equal to a live root
+# (the value inherited from the shell, ~/.sovereign by HOME, ~/.sovereign by
+# the password database), resolves to an empty folder made for this run. The
+# four environment overrides are removed. A test that wants an owner sets one
+# (owner_as_today, or its own owner.json under its own root).
+import pwd as _pwd  # noqa: E402
+
+from sovereign_stack import owner as _owner_mod  # noqa: E402
+
+
+def _owner_live_roots() -> set[Path]:
+    found = set()
+    for candidate in (
+        os.environ.get("SOVEREIGN_ROOT"),
+        os.path.expanduser("~/.sovereign"),
+        os.path.join(_pwd.getpwuid(os.getuid()).pw_dir, ".sovereign"),
+    ):
+        if candidate:
+            try:
+                found.add(Path(candidate).resolve())
+            except OSError:
+                found.add(Path(candidate))
+    return found
+
+
+_OWNER_LIVE_ROOTS = _owner_live_roots()
+_OWNER_EMPTY_ROOT = Path(tempfile.mkdtemp(prefix="sovereign-owner-isolation-"))
+_OWNER_ENV = (
+    _owner_mod.ENV_NAME,
+    _owner_mod.ENV_HOUSE,
+    _owner_mod.ENV_PRONOUNS,
+    _owner_mod.ENV_HOUSE_URL,
+)
+
+
+def _isolated_owner_root() -> Path:
+    env = os.environ.get("SOVEREIGN_ROOT")
+    if env:
+        try:
+            resolved = Path(env).resolve()
+        except OSError:
+            resolved = Path(env)
+        if resolved not in _OWNER_LIVE_ROOTS:
+            return Path(env)
+    return _OWNER_EMPTY_ROOT
+
+
+_owner_mod._root = _isolated_owner_root
+for _key in _OWNER_ENV:
+    os.environ.pop(_key, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_owner_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts with the isolated resolver and no owner overrides; a
+    test's own setenv or owner.json under its own root still wins."""
+    monkeypatch.setattr(_owner_mod, "_root", _isolated_owner_root)
+    for key in _OWNER_ENV:
+        monkeypatch.delenv(key, raising=False)
+
+
 # ── pytest's temp root must not sit under a scratch root (design C3) ────────
 #
 # provenance.validate_file_ref refuses a file receipt whose path is under /tmp
@@ -146,7 +335,12 @@ _LIVE_AUDIT_GLOB = ".sovereign/*/audit/audit.jsonl"
 # fake home and passed without looking at the live chains (plan 1's final
 # review, finding I-7; 3b1b415 had moved one fixture's redirect out of the way,
 # and the guard stayed blind for every other test that redirects the home).
-_LIVE_AUDIT_HOME = Path(os.path.expanduser("~"))
+#
+# Since 2026-12-02 HOME points at the run's own folder (see the top of this
+# file), so the live home comes from the password database, and the glob below
+# runs exempt from the touch guard: measuring the live chains is this guard's
+# whole job, and it reads sizes, never bytes.
+_LIVE_AUDIT_HOME = _REAL_HOME
 
 
 def _live_audit_sizes() -> dict[str, int]:
@@ -154,11 +348,12 @@ def _live_audit_sizes() -> dict[str, int]:
     if not (home / ".sovereign").is_dir():
         return {}
     sizes: dict[str, int] = {}
-    for p in home.glob(_LIVE_AUDIT_GLOB):
-        try:
-            sizes[str(p)] = p.stat().st_size
-        except OSError:
-            continue
+    with _lsg.exempt_from_touch_guard():
+        for p in home.glob(_LIVE_AUDIT_GLOB):
+            try:
+                sizes[str(p)] = p.stat().st_size
+            except OSError:
+                continue
     return sizes
 
 
@@ -205,6 +400,20 @@ _SOVEREIGN_SUBDIRS = [
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def owner_as_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner's values as his own owner.json carries them, through the
+    environment overrides (which win over any owner.json, real or made up).
+
+    For the tests written before the one-repository build (2026-12-01) that pin
+    the doors' text as it read then: with these values set, the text must read
+    exactly as it did, and those tests are the proof. The doors with a made-up
+    owner and with none are covered in tests/test_owner.py."""
+    monkeypatch.setenv("SOVEREIGN_OWNER_NAME", "Anthony")
+    monkeypatch.setenv("SOVEREIGN_HOUSE_NAME", "the Temple of Two")
+    monkeypatch.setenv("SOVEREIGN_OWNER_PRONOUNS", "he/him/his")
 
 
 @pytest.fixture
@@ -276,11 +485,15 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 # close on record_learning.
 #
 # MECHANISM, and note that neither half is a bug in this branch's diff:
-#   1. scribe/bridge_integration.py:61 defaults SCRIBE_BOOT_GREETING to "on";
-#      server.py:3428 then spawns a session and awaits a live model call on
-#      EVERY where_did_i_leave_off. (HQ doctrine calls this flag "a valve
-#      connected to nothing" — it is connected; the DEFAULT is what is wrong.)
-#   2. server.py:3405 calls ensure_resident_scribe() BEFORE that flag is read,
+#   1. scribe/bridge_integration.py defaulted SCRIBE_BOOT_GREETING to "on"
+#      (an unset variable meant on); server.py then spawned a session and
+#      awaited a live model call on EVERY where_did_i_leave_off. (HQ doctrine
+#      called this flag "a valve connected to nothing" — it is connected; the
+#      DEFAULT was what was wrong.) SINCE 2.0.1 (the owner's ruling of
+#      2026-12-02) the default is OFF: only "on", "1", "true" or "yes" (any
+#      case) turn the greeting on, and an unset or empty variable is off. This
+#      guard still sets it off, so a test that sets it on must do so itself.
+#   2. server.py calls ensure_resident_scribe() BEFORE that flag is read,
 #      and it writes ~/.sovereign/scribe_threads/_resident/state.json. The flag
 #      does not gate it. Closing only limb 1 would have been a second false
 #      receipt.
@@ -294,8 +507,10 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 # so it says something true regardless of what else is running on the machine.
 #
 # THREE LIMBS, because the spend and the write happen at different moments:
-#   (a) SCRIBE_BOOT_GREETING=off — read per call at bridge_integration.py:61,
-#       so setenv works; skips spawn, model call and log entirely.
+#   (a) SCRIBE_BOOT_GREETING=off — read per call by
+#       bridge_integration.boot_greeting_enabled(), so setenv works; skips
+#       spawn, model call and log entirely. Off is also the default since
+#       2.0.1; setting it here keeps the suite off whatever the environment.
 #   (b) HaikuClient cannot be CONSTRUCTED. get_client() imports it inside the
 #       function body, so the patch lands; it already swallows the failure and
 #       returns None, which is the same degraded path as "no API key". This is
@@ -310,16 +525,28 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 #
 # This guard is demonstrated able to fail in tests/test_scribe_containment.py —
 # an unfalsifiable containment fixture is the artifact class it replaces.
-_LIVE_SOVEREIGN = Path(os.path.expanduser("~/.sovereign")).resolve()
+_LIVE_SOVEREIGN = (_REAL_HOME / ".sovereign").resolve()  # not HOME: see the top of this file
+
+
+# The suite's own ~/.sovereign (HOME points at the run's folder, see the top of
+# this file) is where every import-time binding now lands, so the guards below
+# refuse it exactly as they refused the real root when both were the same
+# folder: what they caught before, they still catch. The real root is refused
+# here too, and reads of it by the touch guard.
+_SUITE_SOVEREIGN = (_SUITE_HOME / ".sovereign").resolve()
 
 
 def _is_under_live_sovereign(path: Path) -> bool:
-    """True if `path` lands inside the operator's real ~/.sovereign."""
+    """True if `path` lands inside the operator's real ~/.sovereign, or inside
+    the run's stand-in for it (the suite home's .sovereign)."""
     try:
         candidate = Path(path).expanduser().resolve()
     except (OSError, RuntimeError):
         return False
-    return candidate == _LIVE_SOVEREIGN or _LIVE_SOVEREIGN in candidate.parents
+    return any(
+        candidate == root or root in candidate.parents
+        for root in (_LIVE_SOVEREIGN, _SUITE_SOVEREIGN)
+    )
 
 
 class _LiveScribeWriteRefused(AssertionError):
@@ -473,6 +700,31 @@ def _nape_never_writes_live(monkeypatch: pytest.MonkeyPatch, _nape_tmp_root: Pat
 
     monkeypatch.setattr(_nape, "_append_jsonl", _guarded_append)
     monkeypatch.setattr(_server, "nape_daemon", _nape.NapeDaemon(root=str(_nape_tmp_root)))
+
+
+# ── AUTOUSE GUARD: THE CALL LOG IS NEVER WRITTEN INTO THE LIVE STORE ────────
+#
+# The same shape as the nape block above, one singleton over (version 2,
+# 2026-12-02): `server.call_log = CallLog(root=DEFAULT_ROOT)` is built at
+# import, and `handle_tool` appends one line to it for every call. REDIRECT it
+# to a session-scoped tmp root so dispatch-driven tests keep exercising the
+# real writer and land elsewhere. The REFUSE limb is the writer's own:
+# CallLog.record calls live_store_guard.refuse_if_test_targets_live, and
+# handle_tool lets that one refusal through (it swallows every other log
+# failure), so a test that reaches a live-rooted log fails by name.
+
+
+@pytest.fixture(scope="session")
+def _call_log_tmp_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("call-log-sink")
+
+
+@pytest.fixture(autouse=True)
+def _call_log_never_writes_live(monkeypatch: pytest.MonkeyPatch, _call_log_tmp_root: Path) -> None:
+    import sovereign_stack.server as _server
+    from sovereign_stack.call_log import CallLog
+
+    monkeypatch.setattr(_server, "call_log", CallLog(root=_call_log_tmp_root))
 
 
 # ── AUTOUSE GUARD (own labelled block, per the note at the top of this file) ─

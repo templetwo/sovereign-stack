@@ -7,7 +7,13 @@ from .oauth import (
     DEFAULT_SCOPE,
     REFRESH_TOKEN_TTL_SECONDS,
 )
+from sovereign_stack.owner import read_owner
+
 from .tiers import DESTRUCTIVE_TOOLS
+
+# The owner as these texts name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
 
 MANIFEST = {
     "bridge": "claude-ai-bridge",
@@ -36,8 +42,8 @@ MANIFEST = {
     "resource_owner_auth": (
         "completing the OAuth dance alone does NOT equal operator consent — "
         "GET /authorize delegates a fresh approval to the Sovereign Bridge, "
-        "which pushes an ntfy notification to Anthony's phone; POST /authorize "
-        "mints a code only after his tap flips that approval to approved "
+        f"which pushes an ntfy notification to {_OWNER.whose()} phone; POST /authorize "
+        f"mints a code only after {_OWNER.possessive} tap flips that approval to approved "
         "(bridge-side, HMAC-signed, atomic single-use). No passphrase, no "
         "admin-approve fallback — the phone tap is the only gate"
     ),
@@ -46,9 +52,17 @@ MANIFEST = {
         "destructive_tier": sorted(DESTRUCTIVE_TOOLS),
         "step_up": (
             "destructive tools return step_up_required with a two-word pairing "
-            "code; Anthony approves on his phone via the Door That Asks; re-call "
+            f"code; {_OWNER.who()} approves on {_OWNER.possessive} phone via the Door That "
+            "Asks; re-call "
             "the tool after approval. Single-use and argument-bound: one tap "
-            "authorizes exactly one call with the arguments Anthony saw"
+            f"authorizes exactly one call with the arguments {_OWNER.who()} saw"
+        ),
+        # R6 (the owner's ruling of 2026-12-01, built 2026-12-02).
+        "full_door": (
+            "where_did_i_leave_off is in the destructive tier. On a connection whose "
+            f"own authorize {_OWNER.who()} tapped, and whose grant is still in force, a "
+            f"seat name {_OWNER.subject} once approved for it by tap is not asked again "
+            "under that exact name. Any other call meets the step-up above"
         ),
         "unknown_tools": (
             "fabricated tool names return method_not_found; a real tool not "

@@ -18,14 +18,18 @@ from pathlib import Path
 
 from mcp.types import TextContent, Tool
 
+from .atomic_io import replace_file_atomically
+from .instants import stamp_key
 from .live_store_guard import refuse_if_test_targets_live
 from .memory import iter_thread_shards, load_entries
+from .protected import withhold_coupled
 from .provenance import (
     append_supersession,
     build_supersession_record,
     chronicle_write_lock,
     derive_claim_id,
 )
+from .record_lock import record_file_lock
 
 SOVEREIGN_ROOT = Path.home() / ".sovereign"
 CHRONICLE_DIR = SOVEREIGN_ROOT / "chronicle"
@@ -108,43 +112,47 @@ def _archive_test_artifacts_impl(chronicle_dir: Path) -> dict:
             for jsonl_file in list(domain_dir.glob("*.jsonl")):
                 if str(jsonl_file) not in flagged_files:
                     continue
-                kept_lines: list[str] = []
-                archived_entries: list[dict] = []
-                for line in jsonl_file.read_text().splitlines():
-                    if not line.strip():
+                # Read, archive and rewrite under this shard's write lock, shared
+                # with every other process (record_lock): an append from another
+                # process cannot fall between this read and this swap.
+                with record_file_lock(jsonl_file):
+                    kept_lines: list[str] = []
+                    archived_entries: list[dict] = []
+                    for line in jsonl_file.read_text().splitlines():
+                        if not line.strip():
+                            continue
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
+                            kept_lines.append(line)
+                            continue
+                        if _is_test_artifact(entry.get("content", "")):
+                            archived_entries.append(
+                                {
+                                    **entry,
+                                    "_archived_at": now_iso,
+                                    "_archived_reason": "test_artifact_pattern",
+                                    "_original_file": str(jsonl_file),
+                                }
+                            )
+                        else:
+                            kept_lines.append(line)
+
+                    if not archived_entries:
                         continue
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        kept_lines.append(line)
-                        continue
-                    if _is_test_artifact(entry.get("content", "")):
-                        archived_entries.append(
-                            {
-                                **entry,
-                                "_archived_at": now_iso,
-                                "_archived_reason": "test_artifact_pattern",
-                                "_original_file": str(jsonl_file),
-                            }
-                        )
+
+                    archive_file = archive_dir / f"{domain_dir.name}__{jsonl_file.name}"
+                    with open(archive_file, "a") as af:
+                        for e in archived_entries:
+                            af.write(json.dumps(e) + "\n")
+
+                    if kept_lines:
+                        replace_file_atomically(jsonl_file, "\n".join(kept_lines) + "\n")
                     else:
-                        kept_lines.append(line)
+                        jsonl_file.unlink()
 
-                if not archived_entries:
-                    continue
-
-                archive_file = archive_dir / f"{domain_dir.name}__{jsonl_file.name}"
-                with open(archive_file, "a") as af:
-                    for e in archived_entries:
-                        af.write(json.dumps(e) + "\n")
-
-                if kept_lines:
-                    jsonl_file.write_text("\n".join(kept_lines) + "\n")
-                else:
-                    jsonl_file.unlink()
-
-                archived_total += len(archived_entries)
-                files_modified += 1
+                    archived_total += len(archived_entries)
+                    files_modified += 1
 
             # If a domain directory is now empty, remove it too.
             if domain_dir.exists() and not any(domain_dir.iterdir()):
@@ -176,7 +184,7 @@ def _dedup_self_model_impl(sovereign_root: Path) -> dict:
         return {"removed": 0, "error": "self_model.json is not valid JSON"}
 
     backup_file = sovereign_root / "self_model.json.pre_dedup.bak"
-    backup_file.write_text(json.dumps(model, indent=2))
+    replace_file_atomically(backup_file, json.dumps(model, indent=2))
 
     removed_count = 0
     touched_categories: list[str] = []
@@ -224,7 +232,7 @@ def _dedup_self_model_impl(sovereign_root: Path) -> dict:
             touched_categories.append(category)
         model[category] = kept
 
-    mirror_file.write_text(json.dumps(model, indent=2))
+    replace_file_atomically(mirror_file, json.dumps(model, indent=2))
 
     if archive_entries:
         archive_file = sovereign_root / "self_model_archive.jsonl"
@@ -673,35 +681,38 @@ async def handle_metabolism_tool(name, arguments):
         with chronicle_write_lock():
             for match_file in sorted(match_files):
                 jsonl_file = Path(match_file)
-                lines = jsonl_file.read_text().splitlines()
-                updated = []
-                file_changed = False
-                for line in lines:
-                    if not line.strip():
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        if (
-                            entry.get("layer") == "hypothesis"
-                            and fragment.lower() in entry.get("content", "").lower()
-                        ):
-                            # Claim ids derive from (timestamp, domain, content)
-                            # only — the retirement annotations below are
-                            # outside the preimage, so the id never shifts.
-                            retired_entries.append((derive_claim_id(entry), dict(entry)))
-                            entry["layer"] = "retired"
-                            entry["retired_reason"] = reason
-                            entry["retired_by"] = replaced_by
-                            entry["retired_at"] = datetime.now(timezone.utc).isoformat()
-                            retired = True
-                            file_changed = True
-                        updated.append(json.dumps(entry))
-                    except json.JSONDecodeError:
-                        updated.append(line)
-                # Only rewrite files that actually changed — untouched files
-                # keep their bytes (and mtimes) exactly as they were.
-                if file_changed:
-                    jsonl_file.write_text("\n".join(updated) + "\n")
+                # Under this shard's write lock, shared with every other process
+                # (record_lock), from the read to the swap.
+                with record_file_lock(jsonl_file):
+                    lines = jsonl_file.read_text().splitlines()
+                    updated = []
+                    file_changed = False
+                    for line in lines:
+                        if not line.strip():
+                            continue
+                        try:
+                            entry = json.loads(line)
+                            if (
+                                entry.get("layer") == "hypothesis"
+                                and fragment.lower() in entry.get("content", "").lower()
+                            ):
+                                # Claim ids derive from (timestamp, domain, content)
+                                # only — the retirement annotations below are
+                                # outside the preimage, so the id never shifts.
+                                retired_entries.append((derive_claim_id(entry), dict(entry)))
+                                entry["layer"] = "retired"
+                                entry["retired_reason"] = reason
+                                entry["retired_by"] = replaced_by
+                                entry["retired_at"] = datetime.now(timezone.utc).isoformat()
+                                retired = True
+                                file_changed = True
+                            updated.append(json.dumps(entry))
+                        except json.JSONDecodeError:
+                            updated.append(line)
+                    # Only rewrite files that actually changed — untouched files
+                    # keep their bytes (and mtimes) exactly as they were.
+                    if file_changed:
+                        replace_file_atomically(jsonl_file, "\n".join(updated) + "\n")
 
         if retired:
             # Reconcile the two liveness systems: the supersession read path
@@ -779,7 +790,7 @@ async def handle_metabolism_tool(name, arguments):
             # Keep last 10 per category
             model[category] = model[category][-10:]
 
-            mirror_file.write_text(json.dumps(model, indent=2))
+            replace_file_atomically(mirror_file, json.dumps(model, indent=2))
             return [
                 TextContent(
                     type="text", text=f"🪞 Self-model updated [{category}]: {observation[:100]}"
@@ -800,7 +811,7 @@ async def handle_metabolism_tool(name, arguments):
                 "next_priorities": arguments.get("next_priorities", []),
                 "summary": arguments.get("summary", ""),
             }
-            handoff_file.write_text(json.dumps(handoff, indent=2))
+            replace_file_atomically(handoff_file, json.dumps(handoff, indent=2))
             with open(history_file, "a") as f:
                 f.write(json.dumps(handoff) + "\n")
 
@@ -848,7 +859,10 @@ async def handle_metabolism_tool(name, arguments):
         recent_tools = arguments.get("recent_tools", [])
         limit = arguments.get("limit", 5)
 
-        insights = _load_all_insights()
+        # Protected-source §5.3/§5.4: this renderer prints a 150-char slice of
+        # content and cannot carry the stakes, so coupled entries are withheld
+        # BEFORE scoring (the ranking must not read protected words either).
+        insights = withhold_coupled(_load_all_insights())
 
         # Score each insight by relevance to current focus
         focus_words = set(current_focus.lower().split())
@@ -897,7 +911,7 @@ async def handle_metabolism_tool(name, arguments):
         # made omitting `limit` diverge from passing its default (contract
         # walker red on Linux CI, 2026-07-21).
         scored.sort(
-            key=lambda x: (x[0], x[1].get("timestamp", ""), x[1].get("content", "")),
+            key=lambda x: (x[0], *stamp_key(x[1].get("timestamp")), x[1].get("content", "")),
             reverse=True,
         )
         top = scored[:limit]

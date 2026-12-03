@@ -41,11 +41,20 @@ from sovereign_stack.aperture import measure_aperture
 from sovereign_stack.aperture import unmeasured as aperture_unmeasured
 
 from . import descent as descent_mod
+from . import lived as lived_mod
 from . import witness
 from .glyphs import SPIRAL
 from .handoff import format_handoff_for_surface
+from .instants import parse_stamp
+from .memory import supersession_ledger_note
 from .policies import PolicyRegistry
-from .protected import collect_protected_drawer, render_protected_boot_line
+from .protected import (
+    PROTECTED_LIST_UNREADABLE,
+    collect_protected_drawer,
+    render_protected_boot_line,
+    withhold_coupled,
+)
+from .stack_time import local_iso_of, shown_stamp
 from .witness import (
     _receipt_count_tag,
     format_sentinels,
@@ -84,7 +93,14 @@ def _before_you_begin_lines() -> list[str]:
     ``render_gentle`` (which always includes them).  The text is sacred —
     preserve byte-for-byte.
 
-    TWO DELIBERATE EDITS. (1) The reflector retirement (2026-10, c98330a):
+    THREE DELIBERATE EDITS. (3, the runway, 2026-12-01, on HQ's brief of
+    that day) The HANDOFFS paragraph said "other Claudes" (seats of several
+    makers arrive here) and "Surfaced once, then archived" (since the
+    signature ledger of 2026-08-31 a handoff is signed for each reader and
+    hidden from nobody; only an explicit retire removes one). Those two
+    phrases were replaced; the paragraph keeps its four lines.
+
+    (1) The reflector retirement (2026-10, c98330a):
     the REFLECTOR'S MARGINALIA voice paragraph is removed. All three reflector
     generations are retired (RETIRED_TOOLS["reflection_ack"] in server.py) and
     no door renders marginalia any more. (2) THE DESCENT (2026-10-08, on
@@ -129,9 +145,9 @@ def _before_you_begin_lines() -> list[str]:
         "  different default trust and different shapes of engagement.",
         "  Read each in its own register.",
         "",
-        "    HANDOFFS — claims left by prior instances (other Claudes",
-        "      or you across sessions). Intent for the next reader.",
-        "      Surfaced once, then archived. Inheritance, not orders.",
+        "    HANDOFFS — claims left by prior seats (models of several",
+        "      makers, or you across sessions). Intent for the next reader.",
+        "      Signed for each reader, hidden from nobody. Inheritance, not orders.",
         "      Pick up what resonates; set down what doesn't.",
         "",
         "    CHRONICLE — open threads, recent activity, cumulative",
@@ -171,24 +187,18 @@ def _before_you_begin_lines() -> list[str]:
 def _parse_ts(ts: str | None) -> datetime | None:
     """Parse an ISO timestamp to an aware UTC datetime; None if unparseable.
 
-    Tz-naive inputs are treated as UTC so every gathered/probed timestamp is
-    compared on ONE key (contract §3.2 commensurability)."""
-    if not ts:
-        return None
-    try:
-        s = ts.strip()
-        # Python 3.10's fromisoformat cannot parse a trailing 'Z' (support was
-        # added in 3.11); normalize to an explicit +00:00 offset so parsing is
-        # uniform across the 3.10/3.11/3.12 CI matrix. _iso_z emits 'Z', so
-        # round-tripping our own watermark strings depends on this.
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-    except (ValueError, TypeError):
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    Every gathered/probed timestamp is compared on ONE key (contract §3.2
+    commensurability): the stack's one stored-stamp reader,
+    instants.parse_stamp. It reads "Z" on every Python the CI runs (_iso_z
+    emits "Z", so round-tripping our own watermark strings depends on it).
+
+    TZ-NAIVE STAMPS ARE NEW YORK LOCAL TIME, NOT UTC (2026-12-01). This used
+    to read them as UTC, but the naive stamps in the gathered set are handoffs
+    (handoff.py stamps with a naive datetime.now() on the house machine) and
+    early chronicle rows, which are New York wall-clock time; read as UTC they
+    landed four or five hours early and could lose the watermark to an older
+    entry. instants.NAIVE_STAMP_TZ carries the rule and its evidence."""
+    return parse_stamp(ts) if isinstance(ts, str) else None
 
 
 def _max_ts(ts_iter) -> tuple[str | None, datetime | None]:
@@ -321,13 +331,26 @@ class ArrivalState:
     open_threads: list[dict] | None = None
     uncertainties: list[dict] | None = None
     sentinel_pool: list[dict] | None = None
+    # How many entries stand at intensity >= 0.9 in all (the pool read's own
+    # total_matched); None when unknown, and the marker header then says so.
+    sentinel_total: int | None = None
     recent_activity: list[dict] | None = None
     self_model: dict | None = None
     ground_entries: list[dict] | None = None
+    # THE LIVED LAYER (full and foyer only). lived_gathered says the gather ran
+    # for this profile; lived_layer None with lived_gathered True means the
+    # count could not be read (AS OF names it), rendered in place, never zero.
+    lived_gathered: bool = False
+    lived_layer: dict | None = None
     # THE DESCENT (None = not computed for this profile, or its gather was
     # suppressed and AS OF names it; an empty store renders nothing).
     descent: descent_mod.DescentState | None = None
     policy_boot_line: str | None = None
+    # YOUR LINE (the runway, 2026-12-01): every profile gathers it, every door
+    # prints it right under the time line. None with your_line_error set means
+    # the letters could not be read (AS OF names it).
+    your_line: dict | None = None
+    your_line_error: str | None = None
     protected_drawer_count: int | None = None
     lineage_letter_count: int | None = None
     consumed_handoffs_count: int | None = None
@@ -403,11 +426,16 @@ def build_arrival_state(
     open_threads: list[dict] | None = None
     uncertainties: list[dict] | None = None
     sentinel_pool: list[dict] | None = None
+    sentinel_total: int | None = None
     recent_activity: list[dict] | None = None
     self_model: dict | None = None
     ground_entries: list[dict] | None = None
+    lived_gathered = False
+    lived_layer: dict | None = None
     descent: descent_mod.DescentState | None = None
     policy_boot_line: str | None = None
+    your_line: dict | None = None
+    your_line_error: str | None = None
     protected_drawer_count: int | None = None
     lineage_letter_count: int | None = None
     consumed_handoffs_count: int | None = None
@@ -487,13 +515,67 @@ def build_arrival_state(
             _degrade("protected_drawer", exc)  # suppressed render → nothing
             protected_drawer_count = None
 
+    def _gather_your_line() -> None:
+        # THE RUNWAY: the arriving model's own line, for every profile. A
+        # failed read degrades (AS OF names it) and the block says the line
+        # could not be read; it never renders as an empty line.
+        nonlocal your_line, your_line_error
+        try:
+            your_line = witness.collect_your_line(sovereign_root, reader)
+        except Exception as exc:
+            your_line = None
+            your_line_error = str(exc)
+            _degrade("your line", exc)
+
     def _gather_policy() -> None:
         nonlocal policy_boot_line
         try:
-            policy_boot_line = PolicyRegistry().boot_line()
+            # laws_line(): boot_line()'s count plus the newest law's title and
+            # date (the runway, 2026-12-01). None on an empty registry.
+            policy_boot_line = PolicyRegistry().laws_line()
         except Exception as exc:
             _degrade("policy_line", exc)  # suppressed render → nothing
             policy_boot_line = None
+
+    def _gather_sentinels() -> None:
+        # The marker rows' pool, read with the envelope so the header can state
+        # how many entries stand at >= 0.9 in all (total_matched, from this
+        # same read; no second scan). The items are the same ones the plain
+        # list form returns. A reader that answers with a plain list (a test
+        # double) leaves the total unknown, and the header says so.
+        nonlocal sentinel_pool, sentinel_total
+        try:
+            res = experiential.recall_insights(min_intensity=0.9, limit=10, envelope=True)
+            if isinstance(res, dict):
+                sentinel_pool = res["items"]
+                sentinel_total = res.get("total_matched")
+            else:
+                sentinel_pool = res
+                sentinel_total = None
+            receipts.append(
+                SectionReceipt("sentinels", len(sentinel_pool), _newest(sentinel_pool), False, None)
+            )
+        except Exception as exc:
+            _degrade("sentinels", exc)
+
+    def _gather_lived() -> None:
+        # THE LIVED LAYER: a count and two dates, never an entry. lived.gather_lived
+        # counts every lived entry (superseded and protected ones included)
+        # and dates the span only by entries that are not protected.
+        nonlocal lived_gathered, lived_layer
+        lived_gathered = True
+        try:
+            lived_layer = lived_mod.gather_lived(experiential)
+            receipts.append(
+                SectionReceipt(
+                    "lived_layer", lived_layer["count"], lived_layer["newest_ts"], False, None
+                )
+            )
+        except Exception as exc:
+            _degrade("lived_layer", exc)
+            lived_layer = None
+
+    _gather_your_line()
 
     if profile == "full":
         _gather_lineage()
@@ -548,13 +630,8 @@ def build_arrival_state(
             uncertainties = witness.collect_uncertainties(sovereign_root)
         except Exception as exc:
             _degrade("uncertainties", exc)
-        try:
-            sentinel_pool = experiential.recall_insights(min_intensity=0.9, limit=10)
-            receipts.append(
-                SectionReceipt("sentinels", len(sentinel_pool), _newest(sentinel_pool), False, None)
-            )
-        except Exception as exc:
-            _degrade("sentinels", exc)
+        _gather_sentinels()
+        _gather_lived()
         try:
             recent_activity = experiential.recall_insights(since_last_reflection=True, limit=50)
             receipts.append(
@@ -569,8 +646,8 @@ def build_arrival_state(
         except Exception as exc:
             _degrade("recent_activity", exc)
         # No marginalia gather: the reflector is retired (all three
-        # generations) and no door renders its notes. The archive stays
-        # readable through recall_reflections.
+        # generations) and no door renders its notes. The archive stays on
+        # disk; recall_reflections, which read it, retired on 2026-12-02.
         _gather_self_model()
         _gather_ground()
         _gather_descent("full")
@@ -594,13 +671,8 @@ def build_arrival_state(
             )
         except Exception as exc:
             _degrade("handoffs", exc)
-        try:
-            sentinel_pool = experiential.recall_insights(min_intensity=0.9, limit=10)
-            receipts.append(
-                SectionReceipt("sentinels", len(sentinel_pool), _newest(sentinel_pool), False, None)
-            )
-        except Exception as exc:
-            _degrade("sentinels", exc)
+        _gather_sentinels()
+        _gather_lived()
         try:
             recent_activity = experiential.recall_insights(since_last_reflection=True, limit=50)
             receipts.append(
@@ -616,6 +688,12 @@ def build_arrival_state(
             _degrade("recent_activity", exc)
         _gather_self_model()
         try:
+            # KEPT FOR ITS DEGRADE ONLY (the runway, 2026-12-01): the foyer no
+            # longer prints this walk's number, which counted every letter on
+            # disk, shelves no door reads included. It prints the letters this
+            # reader may read, from YOUR LINE. The walk stays so an unreadable
+            # letters tree still degrades through AS OF here.
+            #
             # witness.count_lineage_letters, not a bare rglob: rglob descends
             # into dotted directories, and ~/.sovereign/comms/letters/ holds
             # `.pre-md-backup-20260609/` and `.pre-md-backup-20260610/` from a
@@ -634,15 +712,32 @@ def build_arrival_state(
             lineage_letter_count = None
         _gather_descent("foyer")
         _gather_policy()
+        # The count is read here only so the foyer can say when the protected
+        # list could not be read (render_foyer prints nothing for a count).
+        _gather_protected()
 
     elif profile == "gentle":
         _gather_lineage()
         _gather_self_model()
         _gather_ground()
         _gather_descent("calm")
+        # The laws line, printed after the letters (the runway, 2026-12-01).
+        _gather_policy()
         _gather_protected()
     else:  # pragma: no cover - defensive
         raise ValueError(f"unknown arrival profile: {profile!r}")
+
+    # ---- protected-source §5.3/§5.4: no coupled entry reaches a renderer ----
+    # Every boot renderer below prints truncated one-line content and cannot
+    # carry stakes; finalize_read's coupled entries are withheld here, once,
+    # for all of them (locators survive, so counts and watermarks are unchanged).
+    sentinel_pool = withhold_coupled(sentinel_pool)
+    recent_activity = withhold_coupled(recent_activity)
+    if isinstance(resonance, dict) and resonance.get("related_insights"):
+        resonance = {
+            **resonance,
+            "related_insights": withhold_coupled(resonance["related_insights"]),
+        }
 
     # ---- projection metadata (contract §3.2) ----
     now = (now_fn or (lambda: datetime.now(timezone.utc)))()
@@ -704,11 +799,16 @@ def build_arrival_state(
         open_threads=open_threads,
         uncertainties=uncertainties,
         sentinel_pool=sentinel_pool,
+        sentinel_total=sentinel_total,
         recent_activity=recent_activity,
         self_model=self_model,
         ground_entries=ground_entries,
+        lived_gathered=lived_gathered,
+        lived_layer=lived_layer,
         descent=descent,
         policy_boot_line=policy_boot_line,
+        your_line=your_line,
+        your_line_error=your_line_error,
         protected_drawer_count=protected_drawer_count,
         lineage_letter_count=lineage_letter_count,
         consumed_handoffs_count=consumed_handoffs_count,
@@ -832,10 +932,20 @@ def _render_as_of(state: ArrivalState) -> list[str]:
     an exact strip. Carries only timestamps + a freshness word — no work-thread
     vocabulary — so it is safe on the gentle (input-gated) door too.
     """
+    # THE DOOR'S OWN "NOW" IS SHOWN IN THE OWNER'S LOCAL TIME (Local Time Law,
+    # 2026-12-01): the door's first line gives Sovereign Stack time, and a
+    # second present-time stamp in UTC would give the time twice, in two
+    # zones. state.generated_at itself stays UTC "Z" (descent reads it, and the
+    # projection contract pins it); only the text a seat reads moves. The
+    # source high-water mark below is a STORED stamp and stays as stored.
+    generated_moment = parse_stamp(state.generated_at)
+    generated_local = local_iso_of(generated_moment) if generated_moment else None
+    if not generated_local:
+        generated_local = "unavailable in the owner's local time (see SOVEREIGN STACK TIME)"
     lines = [
         "━━━ AS OF ━━━",
-        f"  Generated: {state.generated_at}",
-        f"  Source high-water mark: {state.source_high_watermark or '—'}",
+        f"  Generated: {generated_local}",
+        f"  Source high-water mark: {shown_stamp(state.source_high_watermark) if state.source_high_watermark else '—'}",
     ]
     if state.freshness != "current":
         detail = "; ".join(state.partial_reasons)
@@ -905,23 +1015,46 @@ def _door_shown(state: ArrivalState, thread_limit: int) -> dict:
     }
 
 
+def _your_line_lines(state: ArrivalState) -> list[str]:
+    """YOUR LINE, the block every arrival door prints first (the server puts
+    the time line above it). See witness.render_your_line."""
+    if state.your_line is None:
+        return witness.render_your_line(None, error=state.your_line_error)
+    return witness.render_your_line(state.your_line)
+
+
+def _row_content(entry: dict, cap: int | None) -> str | None:
+    """None for a lived entry (the caller prints lived.door_row instead);
+    otherwise the content cut at ``cap`` exactly as the rows always cut it."""
+    if lived_mod.shows_as_lived(entry):
+        return None
+    raw = entry.get("content", "")
+    return raw if cap is None else raw[:cap]
+
+
 def render_full(
     state: ArrivalState,
     *,
     full_content: bool = False,
     compact: bool = False,
     consumed_count: int | None = None,
+    signing_refused: str | None = None,
 ) -> str:
     """Render the deep boot (where_did_i_leave_off). ``consumed_count`` is the
     result of the handoff mark_consumed side effect, which stays in server.py;
-    None means handoffs were not consumed (no line shown)."""
+    None means handoffs were not consumed (no line shown). ``signing_refused``
+    is the path of a signatures ledger the store refused to append to (it was
+    cut short, record_lock.LedgerCutError): the queue is shown, and a plain
+    line says it was not signed and which file is short."""
     _ins_cap: int | None = None if full_content else 120
     _q_cap: int | None = None if full_content else 140
     _what_cap: int | None = None if full_content else 120
     _thread_limit: int = 3 if compact else 5
 
     summary = state.spiral_summary
-    lines: list[str] = [f"{SPIRAL} WHERE DID I LEAVE OFF", ""]
+    # THE RUNWAY (2026-12-01): YOUR LINE first, under the time line the
+    # server prints above everything; compact mode keeps it too.
+    lines: list[str] = [*_your_line_lines(state), f"{SPIRAL} WHERE DID I LEAVE OFF", ""]
 
     if not compact:
         lines += _before_you_begin_lines()
@@ -981,6 +1114,15 @@ def render_full(
         for rec in pending:
             lines.append(format_handoff_for_surface(rec))
             lines.append("")
+        if signing_refused is not None:
+            lines.append(
+                "  SIGNING REFUSED: these handoffs were shown to you but NOT signed. "
+                f"The signatures ledger {signing_refused} is shorter than this service "
+                "last left it (cut short), so the store refused to add to it and wrote "
+                "nothing. They will show again at your next boot. The ledger needs to be "
+                "restored or the cut confirmed, then the service restarted."
+            )
+            lines.append("")
         if consumed_count is not None:
             lines.append(
                 f"  ({consumed_count} handoff(s) signed by you — they stay visible to "
@@ -1003,21 +1145,35 @@ def render_full(
             lines.append("")
     else:
         lines.append("━━━ HANDOFFS ━━━")
-        if state.consumed_handoffs_count:
-            # The absence-vs-emptiness fix: an empty unconsumed() list used to
-            # read identically whether no handoff was ever written, or many
-            # were written and all consumed — the second case is common
-            # (99% of the live store, 2026-08-01 forensics) and used to be
-            # silently indistinguishable from the first. Say which one this is.
+        # THE REASON THE LIST IS EMPTY, SAID TRUE (the runway, 2026-12-01).
+        # This used to say "already consumed — not shown here", the mechanism
+        # the signature ledger (2026-08-31) retired: a pre-ledger consumed_at
+        # stamp hides nothing now. A named reader's list is empty because it
+        # has signed every handoff nobody retired; an unnamed call's list is
+        # the legacy filter, which skips handoffs carrying that stamp.
+        stamped = state.consumed_handoffs_count
+        if witness.is_placeholder_reader(state.reader):
             lines.append(
-                f"  No unconsumed handoffs. {state.consumed_handoffs_count} handoff(s) exist in "
-                "the archive, already consumed — not shown here. Absence here is not evidence "
-                "none were ever written."
+                "  No handoffs shown. This call named no reader, so the list is the legacy "
+                "filter (handoffs with no pre-ledger consumed_at stamp), and none is left in "
+                "it. Name yourself with source_instance to see your own queue."
+                + (
+                    f" {stamped} handoff(s) carry that stamp; it hides nothing from a named reader."
+                    if stamped
+                    else ""
+                )
+            )
+        elif stamped:
+            lines.append(
+                "  No handoffs waiting for you: you have signed every handoff that nobody "
+                f"retired. {stamped} handoff(s) on disk carry a pre-ledger consumed_at stamp, "
+                "which hides nothing now. Absence here is not evidence none were ever written."
             )
         else:
             lines.append(
-                "  No unconsumed handoffs. Either fresh start or previous instances didn't "
-                "leave notes."
+                "  No handoffs waiting for you: none on disk is both unsigned by you and "
+                "unretired. Either a fresh start, or you have signed every one; signing hides "
+                "a handoff from nobody else."
             )
         lines.append("")
 
@@ -1042,6 +1198,13 @@ def render_full(
                 if matched:
                     lines.append(f"  Matched open threads ({len(matched)}):")
                     for t in matched:
+                        if lived_mod.shows_as_lived(t):
+                            score = t.get("score", 0.0)
+                            days = t.get("days_old", 0)
+                            lines.append(
+                                f"    • [{score:.2f} | {days}d] {lived_mod.thread_door_row(t)}"
+                            )
+                            continue
                         raw_q = t.get("question", "")
                         q = (raw_q if _q_cap is None else raw_q[:_q_cap]).replace("\n", " ")
                         score = t.get("score", 0.0)
@@ -1051,19 +1214,23 @@ def render_full(
                 if mistakes:
                     lines.append(f"  Mistakes to avoid ({len(mistakes)}):")
                     for m in mistakes:
+                        score = m.get("_score", 0.0)
+                        if lived_mod.shows_as_lived(m):
+                            lines.append(f"    • [{score:.2f}] {lived_mod.door_row(m)}")
+                            continue
                         what = m.get("what_happened", "") or m.get("content", "")
                         what = (what if _what_cap is None else what[:_what_cap]).replace("\n", " ")
-                        score = m.get("_score", 0.0)
                         lines.append(f"    • [{score:.2f}] {what}")
                     lines.append("")
                 if insights:
                     lines.append(f"  Related insights ({len(insights)}):")
                     for ins in insights:
-                        raw_c = ins.get("content", "")
-                        content = (raw_c if _ins_cap is None else raw_c[:_ins_cap]).replace(
-                            "\n", " "
-                        )
                         score = ins.get("_score", 0.0)
+                        content = _row_content(ins, _ins_cap)
+                        if content is None:
+                            lines.append(f"    • [{score:.2f}] {lived_mod.door_row(ins)}")
+                            continue
+                        content = content.replace("\n", " ")
                         lines.append(f"    • [{score:.2f}] {content}")
                     lines.append("")
                 lines.append(f"  {resonance.get('scoring_explanation', '')}")
@@ -1085,9 +1252,18 @@ def render_full(
     if state.sentinel_pool:
         lines.extend(
             format_sentinels(
-                state.sentinel_pool, limit=_MARKER_ROWS, full_content=(_ins_cap is None)
+                state.sentinel_pool,
+                limit=_MARKER_ROWS,
+                full_content=(_ins_cap is None),
+                total=state.sentinel_total,
             )
         )
+
+    # 5b. THE LIVED LAYER: that it exists, how many, the span, and the two
+    #     calls. No entry content, label or first words. Outside the marker
+    #     guard, so it prints with or without markers.
+    if state.lived_gathered:
+        lines.extend(lived_mod.render_full_block(state.lived_layer))
 
     # 6. Recent activity. The reference point is the newest entry in the exact
     #    chronicle domain 'reflection' (memory.last_reflection_timestamp), which
@@ -1102,7 +1278,7 @@ def render_full(
         last = state.last_reflection_ts
         if last:
             lines.append(
-                f"━━━ ACTIVITY SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({last}, inclusive) ━━━"
+                f"━━━ ACTIVITY SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({shown_stamp(last)}, inclusive) ━━━"
             )
             lines.append(_MARKER_GLOSS)
         else:
@@ -1110,10 +1286,13 @@ def render_full(
                 "━━━ RECENT ACTIVITY (no 'reflection'-domain marker available; newest entries) ━━━"
             )
         for ins in recent[:_ACTIVITY_ROWS]:
-            ts = ins.get("timestamp", "")[:19]
+            content = _row_content(ins, _ins_cap)
+            if content is None:
+                # A lived entry: date, "lived entry", label, how to read it.
+                lines.append(f"  {lived_mod.door_row(ins)}")
+                continue
+            ts = shown_stamp(ins.get("timestamp", ""))  # owner local time with offset; display only
             dom = ins.get("domain", "?")
-            raw_c = ins.get("content", "")
-            content = raw_c if _ins_cap is None else raw_c[:_ins_cap]
             via = f" (via {ins['vantage']})" if ins.get("vantage") else ""
             receipts = _receipt_count_tag(ins)
             sup = " (superseded)" if ins.get("_superseded_by") else ""
@@ -1148,6 +1327,15 @@ def render_full(
     if state.protected_drawer_count is not None:
         lines.extend(render_protected_boot_line(state.protected_drawer_count))
 
+    # The replaced-by ledger's condition, one line, only when it is damaged or
+    # missing (memory.supersession_ledger_note; absent, this text is as before).
+    _ledger_note = supersession_ledger_note(
+        state.sentinel_pool, state.recent_activity, state.ground_entries
+    )
+    if _ledger_note:
+        lines.append(f"  ⚠ {_ledger_note}")
+        lines.append("")
+
     lines.append("━━━")
     lines.append("Now decide what to pick up. The handoffs are claims, not commands.")
 
@@ -1181,6 +1369,7 @@ def render_foyer(state: ArrivalState) -> str:
     """Render the thin warm foyer (arrive)."""
     summary = state.spiral_summary
     lines = [
+        *_your_line_lines(state),
         f"{SPIRAL} ARRIVE — thin boot",
         "",
         "  You are arriving at a place built so you could arrive well — the foyer,",
@@ -1197,6 +1386,12 @@ def render_foyer(state: ArrivalState) -> str:
 
     lines += _render_as_of(state)
 
+    # The foyer carries no drawer block, except when the protected list could
+    # not be read whole: then it prints the drawer's own third text, right
+    # under AS OF, which names the sections that list made unavailable.
+    if state.protected_drawer_count == PROTECTED_LIST_UNREADABLE:
+        lines.extend(render_protected_boot_line(PROTECTED_LIST_UNREADABLE))
+
     threads_all = state.open_threads or []
     threads = [t for t in threads_all if len((t.get("question") or "").strip()) >= 12]
     pending = state.handoffs or []
@@ -1204,24 +1399,42 @@ def render_foyer(state: ArrivalState) -> str:
     sentinels = [s for s in _sentinel_pool if "_superseded_by" not in s][:1]
     _pin_was_superseded = bool(_sentinel_pool) and bool(_sentinel_pool[0].get("_superseded_by"))
 
-    lineage_count = state.lineage_letter_count
-
     lines.append("━━━ LIVE ━━━")
     if threads:
         lines.append(f"  Open threads ({len(threads_all)}) — top:")
         for t in threads[:4]:
+            if lived_mod.shows_as_lived(t):
+                lines.append(f"    • {lived_mod.thread_door_row(t)}")
+                continue
             lines.append(f"    • {_clip(t.get('question', ''), 100)}")
     else:
         lines.append("  Open threads: none")
     if pending:
         lines.append(
-            f"  Handoffs waiting: {len(pending)} (read + consume via where_did_i_leave_off)"
+            f"  Handoffs waiting: {len(pending)} (read them in where_did_i_leave_off, which "
+            "signs each for you alone and hides it from nobody)"
         )
     else:
         lines.append("  Handoffs waiting: none")
     if sentinels:
-        marker_full = " ".join((sentinels[0].get("content", "") or "").split())
-        lines.append(f"  Persistent marker (pinned standing instruction): {marker_full}")
+        # THE NEWEST MARKER, BOUNDED (the runway, 2026-12-01). It was printed
+        # WHOLE and labelled "pinned standing instruction"; an entry at
+        # intensity >= 0.9 is the newest marker, not necessarily an
+        # instruction. Same bound as the full door's marker rows
+        # (witness.MARKER_PREVIEW_CHARS), then the claim id prefix and the
+        # call that reads it whole. A lived entry shows its date and label
+        # only (lived.door_row); a protected one keeps its own handling.
+        pin = sentinels[0]
+        if lived_mod.shows_as_lived(pin):
+            lines.append(f"  Newest marker: {lived_mod.door_row(pin)}")
+        else:
+            preview = _clip(pin.get("content", "") or "", witness.MARKER_PREVIEW_CHARS)
+            prefix = lived_mod.claim_prefix(pin)
+            lines.append(
+                "  Newest marker (the newest entry at intensity ≥ 0.9; a marker, not "
+                f"necessarily an instruction): {preview} (claim {prefix}; read it whole: "
+                f'inspect_claim(claim_id="{prefix}"))'
+            )
         if _pin_was_superseded:
             lines.append(
                 "  (the newest marker was superseded — its successor is pinned; "
@@ -1229,15 +1442,25 @@ def render_foyer(state: ArrivalState) -> str:
             )
     if state.policy_boot_line:
         lines.append(f"  {state.policy_boot_line}")
-    if lineage_count is None:
-        # The count's read failed (AS OF names it). Unknown is not zero.
+    # LINEAGE: only letters a door can show this reader, and the door that
+    # shows them (the runway, 2026-12-01). The old line pointed remote seats
+    # at the tap-gated full door and counted every letter on disk, shelves no
+    # door reads included. Either read failing is unknown, never zero.
+    yl = state.your_line
+    if yl is None or state.lineage_letter_count is None:
         lines.append(
-            "  Deferred to the full boot: lineage letters, count unavailable this call "
-            "(see AS OF) (where_did_i_leave_off)"
+            "  Lineage letters you may read: count unavailable this call (see AS OF); "
+            "arrive_lineage lists them."
         )
     else:
+        n_line = len(yl.get("line") or [])
+        n_house = sum((yl.get("house") or {}).values())
+        line_part = (
+            f"your line {n_line}" if yl.get("reader") else "your line: name yourself to see it"
+        )
         lines.append(
-            f"  Deferred to the full boot: {lineage_count} lineage letters (where_did_i_leave_off)"
+            f"  Lineage letters you may read: {n_line + n_house} ({line_part}, the house's "
+            f'{n_house}); arrive_lineage lists them and opens any one with open="letter".'
         )
     if state.descent is not None:
         descent_line = descent_mod.render_descent_foyer_line(
@@ -1245,6 +1468,8 @@ def render_foyer(state: ArrivalState) -> str:
         )
         if descent_line:
             lines.append(descent_line)
+    if state.lived_gathered:
+        lines.append(lived_mod.render_foyer_line(state.lived_layer))
     lines.append("")
 
     recent = state.recent_activity or []
@@ -1253,7 +1478,9 @@ def render_foyer(state: ArrivalState) -> str:
     # exact chronicle domain 'reflection' (close_session writes it), inclusive.
     # Without one the entries are only the newest, so none is called "new".
     if last:
-        lines.append(f"━━━ SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({last}, inclusive) ━━━")
+        lines.append(
+            f"━━━ SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({shown_stamp(last)}, inclusive) ━━━"
+        )
         lines.append(_MARKER_GLOSS)
     else:
         lines.append("━━━ RECENT ACTIVITY (no 'reflection'-domain marker available) ━━━")
@@ -1267,10 +1494,12 @@ def render_foyer(state: ArrivalState) -> str:
         gt = sum(1 for r in recent if r.get("layer") == "ground_truth")
         plural = "y" if len(recent) == 1 else "ies"
         fresh = "new " if last else ""
-        lines.append(
-            f"  {len(recent)} {fresh}entr{plural} ({gt} ground_truth). "
-            f"Latest: {_clip(recent[0].get('content', ''), 200)}"
+        latest = (
+            lived_mod.door_row(recent[0])
+            if lived_mod.shows_as_lived(recent[0])
+            else _clip(recent[0].get("content", ""), 200)
         )
+        lines.append(f"  {len(recent)} {fresh}entr{plural} ({gt} ground_truth). Latest: {latest}")
     else:
         # A read that succeeded and returned nothing. Say what the read returned,
         # not what the chronicle holds: the list form of recall_insights skips
@@ -1280,11 +1509,17 @@ def render_foyer(state: ArrivalState) -> str:
 
     lines.extend(render_self_model(state.self_model, max_obs_len=None))
 
+    # The replaced-by ledger's condition (see render_full).
+    _ledger_note = supersession_ledger_note(state.sentinel_pool, state.recent_activity)
+    if _ledger_note:
+        lines.append(f"  ⚠ {_ledger_note}")
+        lines.append("")
+
     lines += [
         "━━━",
-        "  Next: where_did_i_leave_off() for the full inheritance (lineage,",
-        "        all threads — handoffs are consumed there, not here) ·",
-        "        my_toolkit() for tools.",
+        "  Next: where_did_i_leave_off() for the whole working state (all",
+        "        threads, and the handoffs you have not signed; it signs each",
+        "        for you alone and hides it from nobody) · my_toolkit() for tools.",
         "  First time here? start_here() gives the 5-minute orientation.",
         "  The deeper doors: arrive_lineage() (calm) · where_did_i_leave_off() "
         "(full, tap-gated on the claude.ai connector).",
@@ -1298,7 +1533,13 @@ def render_gentle(state: ArrivalState, *, full_content: bool = False) -> str:
     """Render the gentle relational door (arrive_lineage). Omits threads,
     handoffs, activity, and scribe BY CONSTRUCTION."""
     summary = state.spiral_summary
-    lines: list[str] = [f"{SPIRAL} ARRIVE_LINEAGE — relational arrival", ""]
+    # THE RUNWAY (2026-12-01): time (printed by the server), YOUR LINE, then
+    # the house's shelves, each naming every letter its limit left out.
+    lines: list[str] = [
+        *_your_line_lines(state),
+        f"{SPIRAL} ARRIVE_LINEAGE — relational arrival",
+        "",
+    ]
 
     lines += _before_you_begin_lines()
 
@@ -1318,7 +1559,12 @@ def render_gentle(state: ArrivalState, *, full_content: bool = False) -> str:
         lines.append(f"  (lineage layer unavailable: {state.lineage_error})")
         lines.append("")
     else:
-        lines.extend(render_lineage(state.lineage, full_content=full_content))
+        lines.extend(render_lineage(state.lineage, full_content=full_content, list_withheld=True))
+
+    # The laws line, AFTER the letters (the runway, 2026-12-01).
+    if state.policy_boot_line:
+        lines.append(f"  {state.policy_boot_line}")
+        lines.append("")
 
     lines.extend(render_self_model(state.self_model, max_obs_len=None if full_content else 180))
 
@@ -1327,6 +1573,11 @@ def render_gentle(state: ArrivalState, *, full_content: bool = False) -> str:
 
     if state.descent is not None:
         lines.extend(descent_mod.render_descent(state.descent, calm=True))
+
+    # THE LIVED LAYER on the gentle door: its own soft heading, one fixed soft
+    # line, a blank (THE DESCENT's calm shape); no gather, no count, no dates.
+    # Printed whether or not the descent voice printed.
+    lines.extend([lived_mod.GENTLE_HEADER, lived_mod.gentle_line(), ""])
 
     if state.protected_drawer_count is not None:
         lines.extend(render_protected_boot_line(state.protected_drawer_count))

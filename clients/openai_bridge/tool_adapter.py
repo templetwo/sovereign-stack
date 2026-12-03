@@ -24,6 +24,8 @@ from typing import Any
 import httpx
 from mcp.types import TextContent, Tool
 
+from sovereign_stack.owner import read_owner
+
 from .interceptor import RING_1_TOOLS, RING_2_TOOLS, intercept
 from .manifest import MANIFEST
 
@@ -36,12 +38,22 @@ BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 # These tools don't exist in the Stack yet (propose_insight, etc. are Phase 6).
 # Schemas defined here so ChatGPT knows how to call them.
 
+# The owner and house as these texts name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
+
+# REMOVED 2026-12-01 (the door-matches-house build): comms_acknowledge,
+# store_compaction_summary and reflection_ack. The server retired all three on
+# 2026-09-06 and dropped them from CANONICAL_RING_2, so a call to one was
+# already refused here as Ring 3 while this list still offered it. A call to
+# one of them now gets the server's own retirement text (mcp_filtered.py).
+# tests/test_door_parity.py holds this list to the server's declarations.
 _RING2_SCHEMAS: list[Tool] = [
     Tool(
         name="propose_insight",
         description=(
             "[Ring 2 — Proposal] Propose an insight for the Sovereign Stack chronicle. "
-            "Creates a pending proposal requiring Anthony's approval. "
+            f"Creates a pending proposal requiring {_OWNER.whose()} approval. "
             "Never commits directly. Use layer='hypothesis' unless you have a verifiable receipt. "
             "If the content is identity/lineage-sensitive, call compass_check first and pass the "
             "result in compass_check_result — required for CRITICAL risk proposals."
@@ -82,7 +94,7 @@ _RING2_SCHEMAS: list[Tool] = [
         name="propose_learning",
         description=(
             "[Ring 2 — Proposal] Propose a learning entry for the chronicle. "
-            "Creates a pending proposal requiring Anthony's approval. "
+            f"Creates a pending proposal requiring {_OWNER.whose()} approval. "
             "If content is identity/lineage-sensitive, call compass_check first and pass "
             "the result in compass_check_result — required for CRITICAL risk proposals."
         ),
@@ -124,26 +136,11 @@ _RING2_SCHEMAS: list[Tool] = [
         },
     ),
     Tool(
-        name="comms_acknowledge",
-        description=(
-            "[Ring 2 — Proposal] Record that this OpenAI instance has integrated a comms message. "
-            "Distinct from read_by. Creates a pending proposal."
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "message_id": {"type": "string"},
-                "instance_id": {"type": "string"},
-                "note": {"type": "string"},
-            },
-            "required": ["message_id", "instance_id"],
-        },
-    ),
-    Tool(
         name="handoff",
         description=(
             "[Ring 2 — Proposal] Write intent for the next instance (~2KB max). "
-            "Creates a pending proposal. Surfaced once at boot, then archived."
+            "Creates a pending proposal. Shown at boot to each seat that has not "
+            "signed it; hidden from nobody."
         ),
         inputSchema={
             "type": "object",
@@ -153,35 +150,6 @@ _RING2_SCHEMAS: list[Tool] = [
                 "thread": {"type": "string"},
             },
             "required": ["note"],
-        },
-    ),
-    Tool(
-        name="store_compaction_summary",
-        description="[Ring 2 — Proposal] Store a compaction context summary. Creates a pending proposal.",
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "summary": {"type": "string"},
-                "session_id": {"type": "string"},
-                "key_decisions": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["summary"],
-        },
-    ),
-    Tool(
-        name="reflection_ack",
-        description=(
-            "[Ring 2 — Proposal] Acknowledge a machine-generated reflection. "
-            "action: confirm | engage | discard. Creates a pending proposal."
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "reflection_id": {"type": "string"},
-                "action": {"type": "string", "enum": ["confirm", "engage", "discard"]},
-                "note": {"type": "string"},
-            },
-            "required": ["reflection_id", "action"],
         },
     ),
     Tool(
@@ -213,7 +181,10 @@ _RING2_SCHEMAS: list[Tool] = [
                 "thread_id": {"type": "string"},
                 "note": {"type": "string"},
             },
-            "required": ["thread_id"],
+            # note is required because the server's thread_touch requires it:
+            # a proposal without it was written here and then refused at commit
+            # (door-matches-house build, 2026-12-01). Requiring more narrows.
+            "required": ["thread_id", "note"],
         },
     ),
     Tool(
@@ -303,24 +274,26 @@ def _schema_ttl_seconds() -> float:
 # Parsed once, at import, and read as a module attribute so tests can override it.
 RING1_CACHE_TTL_SECONDS = _schema_ttl_seconds()
 
-_NOT_WIRED_RING1 = frozenset({"verify_proposal", "list_bridge_proposals"})
+# Ring-1 names in the canonical ring that this door does not publish.
+# witness_boot joined on 2026-12-01 (the door-matches-house build): it was
+# published here as "[Phase 6] ... Not yet implemented", the server has never
+# had it, and grok and antigravity already left it out. It stays in
+# CANONICAL_RING_1 (ring membership is the owner's, not this build's), so a
+# call to it still reaches mcp_filtered's witness_boot branch and gets the same
+# plain local answer as before, now headed by a line saying it is not offered.
+# It is listed HERE, not just dropped from _BRIDGE_LOCAL_TOOLS: a ring name in
+# neither set would be asked of the Stack by _expected_remote_ring1, and the
+# live catalog read would then refuse itself as "missing witness_boot".
+_NOT_WIRED_RING1 = frozenset({"verify_proposal", "list_bridge_proposals", "witness_boot"})
 
 # Ring-1 tools this connector dispatches itself (mcp_filtered.handle_bridge_tool)
-# rather than proxying to the Stack.  Their schemas are known here on every path,
-# healthy or degraded, so they live at module scope: the healthy path needs
-# witness_boot without calling the static fallback for it, and calling the
-# fallback purely to source one tool made the fallback's degradation warning fire
-# on successful discovery.  witness_boot really does take no arguments, so an
-# empty property set is the truth for it rather than a missing schema.
-_BRIDGE_LOCAL_TOOLS: dict[str, dict[str, Any]] = {
-    "witness_boot": {
-        "description": (
-            "[Phase 6] Identity constraints and witness posture injection. "
-            "Not yet implemented."
-        ),
-        "inputSchema": {"type": "object", "properties": {}, "required": []},
-    },
-}
+# rather than proxying to the Stack and also PUBLISHES.  Their schemas are known
+# here on every path, healthy or degraded, so they live at module scope: the
+# healthy path then never calls the static fallback to source one, which made
+# the fallback's degradation warning fire on successful discovery.  Empty since
+# witness_boot left on 2026-12-01 (see _NOT_WIRED_RING1); the mechanism stays
+# for the next tool this door answers itself.
+_BRIDGE_LOCAL_TOOLS: dict[str, dict[str, Any]] = {}
 
 # Derived, never hand-maintained: a bridge-local name that _expected_remote_ring1
 # still asked the Stack for would be fetched remotely and then not found, and a
@@ -533,11 +506,12 @@ async def get_ring1_schemas() -> list[Tool]:
     if "my_toolkit" in by_name:
         by_name["my_toolkit"] = _bridge_toolkit_schema()
 
-    # witness_boot is implemented by this bridge rather than the native Stack.
-    # Sourced from _BRIDGE_LOCAL_TOOLS, not from _minimal_ring1_fallback(): that
-    # call happened on the fully healthy path too, and its degradation warning
-    # then fired as a side effect of a successful discovery, writing a false
-    # "compass_check withheld" line into sse.log on every list_tools.
+    # Tools this bridge answers itself AND publishes (none since witness_boot
+    # left, 2026-12-01). Sourced from _BRIDGE_LOCAL_TOOLS, not from
+    # _minimal_ring1_fallback(): that call happened on the fully healthy path
+    # too, and its degradation warning then fired as a side effect of a
+    # successful discovery, writing a false "compass_check withheld" line into
+    # sse.log on every list_tools.
     for name in _LOCAL_RING1 & RING_1_TOOLS:
         by_name[name] = _bridge_local_tool(name)
 
@@ -587,13 +561,15 @@ def _minimal_ring1_fallback() -> list[Tool]:
     descriptions = {
         "where_did_i_leave_off": "Boot call. Returns spiral status, handoffs, open threads, recent activity. Call this first.",
         "arrive": "Thin, side-effect-free arrival foyer. Read-only.",
-        "arrive_lineage": "Gentle lineage-only arrival with no handoff consumption. Read-only.",
+        "arrive_lineage": (
+            "The lineage door: the time, then your line's letters (pass source_instance), "
+            "then the house's letters. Signs no handoffs. Read-only."
+        ),
         "start_here": "First-arrival orientation narrative. Call after where_did_i_leave_off on a fresh session.",
         "my_toolkit": "Show the exact callable OpenAI bridge surface.",
         "connectivity_status": "Check bridge and Stack endpoint health. Read-only.",
         "spiral_status": "Current cognitive phase and session summary.",
         "spiral_inherit": "Porous context inheritance (R=0.46). Does not write state.",
-        "get_my_patterns": "Read observed patterns for this instance type.",
         "recall_insights": (
             "Query the chronicle. Supports domain filter, date bounds, "
             "since_last_reflection=true. Every returned item carries claim_id "
@@ -601,7 +577,6 @@ def _minimal_ring1_fallback() -> list[Tool]:
             "so you can correct your own entry without a local seat deriving it."
         ),
         "context_retrieve": "Session-weighted chronicle retrieval. Pass current_focus for relevance ranking.",
-        "get_inheritable_context": "Layered inheritance: ground truths + hypotheses + open threads.",
         "check_mistakes": "Find relevant past learnings before taking action.",
         "reflexive_surface": "Surface relevant threads/handoffs/insights by domain_tags.",
         "current_policies": "Read the standing-policy registry. Read-only.",
@@ -611,25 +586,15 @@ def _minimal_ring1_fallback() -> list[Tool]:
         "get_open_threads": "List unresolved questions, newest first.",
         "triage_threads": "Open threads ranked by urgency. Read-only.",
         "thread_get_touches": "Who has touched a thread. Read-only.",
-        "comms_unread_bodies": "Messages this instance has not yet integrated. Equivalent to comms_unread.",
-        "comms_recall": "Paginated comms read. Pass unread_for=<instance_id> for unread only.",
-        "comms_channels": "List available comms channels. Read-only.",
-        "comms_get_acks": "Query the acknowledgment log. Read-only.",
-        "get_compaction_context": "Recent compaction memory buffer. Read-only.",
-        "get_compaction_stats": "Compaction buffer statistics. Read-only.",
-        "recall_reflections": "Machine-generated marginalia from the synthesis daemon. Read-only.",
         "prior_for_turn": "Turn-start priors from four sources (drift, uncertainty, thread, insight).",
         "nape_summary": "Honk counts by level for posture check. Read-only.",
-        "get_unresolved_uncertainties": "Open uncertainties. Read-only.",
-        "get_pending_experiments": "Experiments awaiting approval. Read-only.",
-        "get_growth_summary": "Growth patterns over time. Read-only.",
-        "handoff_acted_on_records": "Acted-on log for handoffs. Read-only.",
         "compass_check": (
             "REQUIRED before any Ring 2 write proposal with CRITICAL risk. "
             "Returns PAUSE/WITNESS/PROCEED. Read-only self-check."
         ),
-        # witness_boot's description lives in _BRIDGE_LOCAL_TOOLS, with its
-        # schema, so the two cannot drift apart.
+        # comms_unread_bodies (retired 2026-09-06) and witness_boot (not
+        # published here since 2026-12-01) were dropped from this table by the
+        # door-matches-house build: neither can reach this loop any more.
     }
 
     # Canonical Ring 1 includes verify_proposal / list_bridge_proposals, but the
@@ -655,6 +620,13 @@ def _minimal_ring1_fallback() -> list[Tool]:
                     "minimum": 1,
                     "maximum": 100,
                 },
+                # open and ref: copied from the server's arrive_lineage
+                # declaration on 2026-12-01 (the door-matches-house build).
+                # Not a widening: the healthy paths above already publish the
+                # server's schema with both, and call_ring1_tool forwards every
+                # argument unchanged (json={"tool": name, "arguments": args}).
+                "open": {"type": "string", "enum": ["letter"]},
+                "ref": {"type": "string"},
             },
             "required": [],
         },
@@ -878,9 +850,10 @@ async def call_ring2_tool(
                 f"risk: {p.risk_level} — {', '.join(p.risk_reasons)}\n"
                 f"layer: {p.proposed_layer}\n"
                 f"status: {p.status}\n\n"
-                f"This proposal requires Anthony's approval before any Stack write.\n"
-                f"Run: bridge approve {p.proposal_id[:8]}\n"
-                f"     bridge commit {p.proposal_id[:8]} --live"
+                f"This proposal requires {read_owner().whose()} approval before any "
+                f"Stack write.\n"
+                f"Run: bridge approve {p.proposal_id[:8]} --by <your name>\n"
+                f"     bridge commit {p.proposal_id[:8]} --live --by <your name>"
             ),
         )
     ]

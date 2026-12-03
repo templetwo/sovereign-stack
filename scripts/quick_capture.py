@@ -14,6 +14,7 @@ from pathlib import Path
 # Add parent directory to path so we can import sovereign_stack
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from sovereign_stack.authorship import NO_AUTHOR_GIVEN
 from sovereign_stack.memory import ExperientialMemory
 from datetime import datetime
 
@@ -93,7 +94,9 @@ if insights:
             content=insight["content"],
             intensity=insight["intensity"],
             layer=insight["layer"],
-            session_id=session_id
+            session_id=session_id,
+            # Version 2, Task 11: this script names no author.
+            no_author=NO_AUTHOR_GIVEN,
         )
         print(f"  ✓ [{insight['layer']}] {insight['domain']}")
 
@@ -105,7 +108,9 @@ if learnings:
             what_happened=learning["what_happened"],
             what_learned=learning["what_learned"],
             applies_to=learning["applies_to"],
-            session_id=session_id
+            session_id=session_id,
+            # Version 2, Task 11: this script names no author.
+            no_author=NO_AUTHOR_GIVEN,
         )
         print(f"  ✓ {learning['applies_to']}")
 
@@ -117,7 +122,9 @@ if threads:
             question=thread["question"],
             context=thread["context"],
             domain=thread["domain"],
-            session_id=session_id
+            session_id=session_id,
+            # Version 2, Task 11: this script names no author.
+            no_author=NO_AUTHOR_GIVEN,
         )
         print(f"  ✓ {thread['domain']}: {thread['question'][:60]}...")
 

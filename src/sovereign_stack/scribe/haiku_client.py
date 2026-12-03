@@ -179,6 +179,24 @@ def _build_result(response) -> HaikuResult:
     )
 
 
+def render_system_prompt(text: str, owner=None) -> str:
+    """prompts/system.md with the owner filled in (the owner-everywhere build,
+    2026-12-01): the owner's own settings give the prompt as it read before; no
+    owner set gives "the owner of this Stack" and they/them/their. Fixed
+    markers, not str.format, because the prompt carries literal braces (its
+    JSON example). A prompt file with no markers comes back unchanged."""
+    if owner is None:
+        from ..owner import read_owner
+
+        owner = read_owner()
+    return (
+        text.replace("<<OWNERS>>", owner.whose())
+        .replace("<<OWNER_OBJECT>>", owner.object)
+        .replace("<<OWNER_POSSESSIVE>>", owner.possessive)
+        .replace("<<OWNER>>", owner.who())
+    )
+
+
 class HaikuClient:
     """Per-instance Haiku client for scribe operations.
 
@@ -197,7 +215,7 @@ class HaikuClient:
 
         if system_prompt_path is None:
             system_prompt_path = Path(__file__).parent / "prompts" / "system.md"
-        self.system_prompt = Path(system_prompt_path).read_text()
+        self.system_prompt = render_system_prompt(Path(system_prompt_path).read_text())
 
     def _build_system(self, chronicle_context: str, greeting_mode: bool = False) -> list[dict]:
         """Two cache-controlled blocks: system prompt (rarely changes),

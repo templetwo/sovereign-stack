@@ -101,7 +101,7 @@ def _drain(ctx, tool, args, *, live=True):
         session_id=PROPOSER_SESSION,
     )
     approve_pending_write(ctx, proposal.proposal_id, approved_by="Anthony")
-    return commit_pending_write(ctx, proposal.proposal_id, live=live)
+    return commit_pending_write(ctx, proposal.proposal_id, live=live, committed_by="test-orderer")
 
 
 # ── Forward direction: the proposer's identity travels ───────────────────────
@@ -255,7 +255,14 @@ def test_passthrough_targets_match_server_input_schemas():
         nxt = text.find('name="', start + len(marker))
         return text[start : nxt if nxt != -1 else len(text)]
 
-    assert {"handoff", "close_session", "record_insight"} == PROVENANCE_PASSTHROUGH_TARGETS
+    # record_open_thread joined 2026-12-02 (version 2, Task 11): it declares
+    # source_instance, so the loop below holds it to that declaration too.
+    assert {
+        "handoff",
+        "close_session",
+        "record_insight",
+        "record_open_thread",
+    } == PROVENANCE_PASSTHROUGH_TARGETS
     for target in sorted(PROVENANCE_PASSTHROUGH_TARGETS):
         assert '"source_instance"' in schema_block(target), (
             f"{target} no longer declares source_instance in server.py — "
@@ -354,7 +361,7 @@ def _oai_drain(oai, tool, args, *, live=True):
         session_id=OAI_SESSION,
     )
     oai.approve_pending_write(proposal.proposal_id, approved_by="Anthony")
-    return oai.commit_pending_write(proposal.proposal_id, live=live)
+    return oai.commit_pending_write(proposal.proposal_id, live=live, committed_by="test-orderer")
 
 
 def test_openai_handoff_commit_body_carries_proposer_source_instance(oai, oai_captured_posts):
@@ -410,18 +417,20 @@ def test_openai_envelope_wins_over_stale_source_instance_in_arguments(oai, oai_c
 def test_openai_non_passthrough_target_is_left_alone(oai, oai_captured_posts):
     """Injection is target-scoped, not blanket.
 
-    record_open_thread's Stack inputSchema declares no source_instance, and the
+    record_learning's Stack inputSchema declares no source_instance, and the
     dispatcher now REJECTS unknown keys — so injecting one here would turn a
-    good write into a hard failure.
+    good write into a hard failure. (This test used record_open_thread until
+    2026-12-02; that target has declared source_instance since 2026-08-28 and
+    joined the passthrough set in version 2, Task 11.)
     """
     _oai_drain(
         oai,
-        "record_open_thread",
-        {"question": "does the port hold?", "context": "c", "domain": "mesh-20260830"},
+        "propose_learning",
+        {"what_happened": "the port held", "what_learned": "c", "applies_to": "mesh-20260830"},
     )
 
     body = oai_captured_posts[0]["json"]
-    assert body["tool"] == "record_open_thread"
+    assert body["tool"] == "record_learning"
     assert "source_instance" not in body["arguments"]
 
 

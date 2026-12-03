@@ -12,6 +12,8 @@ On import:
 
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 from bridge_core import (
     BridgeContext,
     SubstrateIdentity,
@@ -21,7 +23,7 @@ from bridge_core import (
 
 from .rings import COMMIT_TARGETS, RING_1_TOOLS, RING_2_TOOLS
 
-_SOVEREIGN_ROOT = Path.home() / ".sovereign" / "grok_bridge"
+_SOVEREIGN_ROOT = default_sovereign_root() / "grok_bridge"
 
 GROK_IDENTITY = SubstrateIdentity(
     substrate="grok-xai",

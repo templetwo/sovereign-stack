@@ -7,8 +7,8 @@ The same `bridge` command serves all substrates via --source flag:
 
     bridge list-pending                          # default --source=openai
     bridge --source=grok list-pending
-    bridge --source=grok approve <proposal_id>
-    bridge --source=grok commit <proposal_id> --live
+    bridge --source=grok approve <proposal_id> --by "..."
+    bridge --source=grok commit <proposal_id> --live --by "..."
     bridge --source=grok verify-chain
     bridge --source=grok audit-tail
 
@@ -124,6 +124,7 @@ class _SubstrateOps:
             from openai_bridge.audit import read_audit_trail
             from openai_bridge.hash_chain import verify_chain
             from openai_bridge.pending_writes import (
+                _pending_dir,
                 approve_pending_write,
                 commit_pending_write,
                 list_pending_writes,
@@ -136,12 +137,15 @@ class _SubstrateOps:
                 pid, reason=reason, rejected_by=by, revoke_approval=revoke
             )
             self._needs_revision = lambda pid, notes, by: needs_revision_pending_write(pid, notes=notes, actor=by)
-            self._commit = lambda pid, live: commit_pending_write(pid, live=live)
+            self._commit = lambda pid, live, by: commit_pending_write(pid, live=live, committed_by=by)
             self._list = lambda status: list_pending_writes(status=status)
             self._read_audit = lambda pid: read_audit_trail(proposal_id=pid)
             self._verify = lambda: verify_chain()
             self._retry = lambda pid, by: retry_pending_write(pid, actor=by)
-            self._pending_dir = Path.home() / ".sovereign" / "openai_bridge" / "pending_writes"
+            # The ONE resolver of this queue folder (2026-12-01): the folder
+            # the openai drain writes to now, under the Stack's root, never
+            # the home this CLI saw at construction.
+            self._pending_dir_at_use = _pending_dir
 
         elif source == "grok":
             # bridge_core path — import grok_bridge to register context
@@ -164,12 +168,12 @@ class _SubstrateOps:
                 ctx, pid, reason=reason, rejected_by=by, revoke_approval=revoke
             )
             self._needs_revision = lambda pid, notes, by: needs_revision_pending_write(ctx, pid, notes=notes, actor=by)
-            self._commit = lambda pid, live: commit_pending_write(ctx, pid, live=live)
+            self._commit = lambda pid, live, by: commit_pending_write(ctx, pid, live=live, committed_by=by)
             self._list = lambda status: list_pending_writes(ctx, status=status)
             self._read_audit = lambda pid: read_audit_trail(ctx, proposal_id=pid)
             self._verify = lambda: verify_chain(ctx)
             self._retry = lambda pid, by: retry_pending_write(ctx, pid, actor=by)
-            self._pending_dir = ctx.pending_writes_dir
+            self._pending_dir_at_use = lambda: ctx.pending_writes_dir
 
         else:
             raise click.ClickException(
@@ -178,13 +182,13 @@ class _SubstrateOps:
 
     @property
     def pending_dir(self) -> Path:
-        return self._pending_dir
+        return self._pending_dir_at_use()
 
     def list(self, status):       return self._list(status)
     def approve(self, pid, by):   return self._approve(pid, by)
     def reject(self, pid, r, by, revoke=False): return self._reject(pid, r, by, revoke)
     def needs_revision(self, pid, n, by): return self._needs_revision(pid, n, by)
-    def commit(self, pid, live):  return self._commit(pid, live)
+    def commit(self, pid, live, by): return self._commit(pid, live, by)
     def read_audit(self, pid):    return self._read_audit(pid)
     def verify(self):             return self._verify()
     def retry(self, pid, by):     return self._retry(pid, by)
@@ -290,6 +294,10 @@ def show(ctx, proposal_id: str):
         click.echo(f"  Compass:   {d['compass_check_result']} — {d.get('compass_check_rationale','')}")
     if d.get("reviewed_by"):
         click.echo(f"  Reviewed:  {d['reviewed_by']} at {str(d.get('reviewed_at',''))[:19]}")
+    if d.get("status") in ("committed", "commit_failed"):
+        # Who ordered the commit. A proposal committed before 2026-12-01 has
+        # no committed_by key: said as not recorded, never filled in.
+        click.echo(f"  Commit ordered by: {d.get('committed_by') or '(not recorded)'}")
     if d.get("revision_notes"):
         click.echo(f"  Notes:     {d['revision_notes']}")
 
@@ -325,7 +333,7 @@ def approve(ctx, proposal_id: str, by: str):
             f"Approved: {_short(p.proposal_id)}  [{p.tool}]  "
             f"by={p.reviewed_by}  status={_status_label(p.status)}"
         )
-        click.echo(f"  Run 'bridge --source={ctx.obj['source']} commit <id>' to execute (mocked unless --live).")
+        click.echo(f"  Run 'bridge --source={ctx.obj['source']} commit <id> --by <name>' to execute (mocked unless --live).")
     except (FileNotFoundError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
@@ -390,7 +398,7 @@ def retry(ctx, proposal_id: str, by: str):
             f"status={_status_label(p.status)}  by={by}"
         )
         click.echo(
-            f"  Run 'bridge --source={ctx.obj['source']} commit <id> --live' to attempt again."
+            f"  Run 'bridge --source={ctx.obj['source']} commit <id> --live --by <name>' to attempt again."
         )
     except (FileNotFoundError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
@@ -405,12 +413,13 @@ def retry(ctx, proposal_id: str, by: str):
     default=False,
     help="Write to the Stack for real. Without --live, shows what would happen.",
 )
+@click.option("--by", required=True, help="Reviewer identity — REQUIRED. Name yourself; automated callers must not inherit a human's name.")
 @click.pass_context
-def commit(ctx, proposal_id: str, live: bool):
+def commit(ctx, proposal_id: str, live: bool, by: str):
     """Commit an approved proposal. --live required for real Stack write."""
     ops = ctx.obj["ops"]
     try:
-        p = ops.commit(proposal_id, live=live)
+        p = ops.commit(proposal_id, live=live, by=by)
         result = p.commit_result or {}
 
         if not live:

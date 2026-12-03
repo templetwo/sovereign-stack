@@ -46,11 +46,9 @@ CANONICAL_RING_1: frozenset[str] = frozenset({
     "self_model",
     "spiral_status",
     "spiral_inherit",
-    "get_my_patterns",
     # Chronicle read
     "recall_insights",
     "context_retrieve",
-    "get_inheritable_context",
     "check_mistakes",
     "reflexive_surface",
     # Provenance / standing-state reads added after the original 78-tool map.
@@ -71,20 +69,19 @@ CANONICAL_RING_1: frozenset[str] = frozenset({
     # that cannot be exercised, and the projection layer says so out loud
     # ("the allowlist is stale, not the read"). Removing it NARROWS this
     # surface, which is the only direction a retirement may move a ring map.
-    "comms_recall",
-    "comms_channels",
-    "comms_get_acks",
-    # Compaction / context
-    "get_compaction_context",
-    "get_compaction_stats",
+    # comms_recall, comms_channels and comms_get_acks RETIRED (unpublished)
+    # 2026-12-02 as the second step of version 2, and dropped the same way.
+    # RETIRED (unpublished) 2026-12-02, version 2, the owner's ruling R4 as
+    # changed by R31, and dropped from this allowlist for the reason given for
+    # comms_unread_bodies above (NARROWS only): get_my_patterns,
+    # get_inheritable_context, get_compaction_context, get_compaction_stats,
+    # recall_reflections, get_unresolved_uncertainties, get_pending_experiments,
+    # get_growth_summary, handoff_acted_on_records. A ringed door that is asked
+    # for one answers with the server's retirement line
+    # (bridge_core.retired.retired_name_answer), never a proxy.
     # Introspective read
-    "recall_reflections",
     "prior_for_turn",
     "nape_summary",
-    "get_unresolved_uncertainties",
-    "get_pending_experiments",
-    "get_growth_summary",
-    "handoff_acted_on_records",
     # Governance read
     "compass_check",
     # Queue verification — read-only; lets a substrate confirm its own Ring 2

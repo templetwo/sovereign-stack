@@ -29,6 +29,8 @@ substrate.
 import json
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 from bridge_core import (
     BridgeContext,
     SubstrateIdentity,
@@ -39,6 +41,7 @@ from bridge_core import (
     register_substrate,
 )
 from bridge_core.interceptor import verify_proposal
+from sovereign_stack.owner import read_owner
 from bridge_core.rings import (
     CANONICAL_COMMIT_TARGETS,
     CANONICAL_RING_1,
@@ -46,7 +49,7 @@ from bridge_core.rings import (
 )
 
 SUBSTRATE = "gemini-antigravity"
-_ROOT = Path.home() / ".sovereign" / "antigravity_connector"
+_ROOT = default_sovereign_root() / "antigravity_connector"
 
 ANTIGRAVITY_IDENTITY = SubstrateIdentity(
     substrate=SUBSTRATE,
@@ -88,7 +91,13 @@ _BRIDGE_LOCAL_READS = frozenset({"verify_proposal", "list_bridge_proposals"})
 # in the canonical SET (scope parity) but are never advertised as dispatchable.
 _NOT_LIVE = frozenset({"witness_boot"})
 
-_RING2_PROPOSAL_TAG = "[Ring 2 — creates a pending proposal awaiting Anthony's approval] "
+# The owner and house as these texts name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
+
+_RING2_PROPOSAL_TAG = (
+    f"[Ring 2 — creates a pending proposal awaiting {_OWNER.whose()} approval] "
+)
 
 # Virtual Ring 2 tools: bridge-side names with no direct Stack tool of that name
 # (they map to a commit target). Schemas lifted from the openai bridge surface.
@@ -106,9 +115,14 @@ _RING2_VIRTUAL_SCHEMAS: dict[str, dict] = {
             "properties": {
                 "domain": {"type": "string", "description": "Domain tag (e.g. gemini-antigravity, lineage)"},
                 "content": {"type": "string", "description": "The insight text"},
+                # "reflection" left this enum on 2026-12-01 (the door-matches-
+                # house build): the server's record_insight does not accept it,
+                # and the openai and grok copies already left it out. The
+                # drain still translates a stray "reflection" to "hypothesis"
+                # (BridgeContext.layer_translation), so an old caller works.
                 "layer": {
                     "type": "string",
-                    "enum": ["hypothesis", "reflection", "ground_truth"],
+                    "enum": ["hypothesis", "ground_truth"],
                     "default": "hypothesis",
                 },
                 "intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
@@ -147,6 +161,10 @@ _RING2_VIRTUAL_SCHEMAS: dict[str, dict] = {
                 "what_i_learned": {"type": "string"},
                 "what_to_pick_up": {"type": "string"},
             },
+            # Required because the server's close_session requires it: a
+            # proposal without it was written and then refused at commit
+            # (door-matches-house build, 2026-12-01). Requiring more narrows.
+            "required": ["what_i_learned"],
         },
     },
 }
@@ -169,7 +187,7 @@ _BRIDGE_LOCAL_SCHEMAS: dict[str, dict] = {
         "name": "list_bridge_proposals",
         "description": (
             "[Ring 1 — read-only] List proposals in this connector's pending-writes "
-            "queue (default status=pending) awaiting Anthony's approval."
+            f"queue (default status=pending) awaiting {_OWNER.whose()} approval."
         ),
         "inputSchema": {
             "type": "object",
@@ -298,6 +316,6 @@ def governed_call(dispatch_ring1, name: str, args: dict, source_instance: str,
     p = res.proposal
     return _text(
         f"PROPOSAL CREATED: {p.proposal_id} [{name}] status=pending — awaiting "
-        f"Anthony's approval. This did NOT write to the chronicle. Confirm with "
+        f"{read_owner().whose()} approval. This did NOT write to the chronicle. Confirm with "
         f"verify_proposal(proposal_id=\"{p.proposal_id}\") before treating it as done."
     )

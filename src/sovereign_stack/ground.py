@@ -60,6 +60,8 @@ from pathlib import Path
 from mcp.types import Tool
 
 from . import provenance as prov
+from .instants import stamp_key
+from .owner import read_owner
 
 # Valid `direction` values (spec §2).
 DIRECTIONS: tuple[str, ...] = ("instrument", "sibling", "human", "self", "outward")
@@ -235,10 +237,10 @@ def the_ground(
         counts[d] = counts.get(d, 0) + 1
     counts_line = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
 
-    dates = sorted(e.get("occurred_at") or "" for e in entries if e.get("occurred_at"))
+    dates = sorted((e.get("occurred_at") for e in entries if e.get("occurred_at")), key=stamp_key)
     span = f"{dates[0]} to {dates[-1]}" if dates else "unknown"
 
-    ordered = sorted(entries, key=lambda e: e.get("occurred_at") or "", reverse=True)
+    ordered = sorted(entries, key=lambda e: stamp_key(e.get("occurred_at")), reverse=True)
     recent = ordered[: max(limit, 0)]
 
     plural = "catch" if total == 1 else "catches"
@@ -250,6 +252,13 @@ def the_ground(
     ]
     for e in recent:
         lines.append("  " + _catch_one_liner(e, full_content))
+    # The replaced-by ledger's condition, only when damaged or missing
+    # (memory.supersession_ledger_note; absent, this text is as before).
+    from .memory import supersession_ledger_note
+
+    note = supersession_ledger_note(entries)
+    if note:
+        lines.append(note)
     return "\n".join(lines)
 
 
@@ -344,6 +353,7 @@ def record_catch(
     # witness.py imports ground.py's pure read path — avoid a load-time
     # cycle by only reaching for the write-path machinery here, on the
     # write call, mirroring provenance_tools.py's protected-module dodge.
+    from .authorship import NO_AUTHOR_GIVEN
     from .memory import ExperientialMemory
 
     mem = ExperientialMemory(root=str(root))
@@ -362,6 +372,10 @@ def record_catch(
             would_have_cost=would_have_cost,
             actual_cost=actual_cost,
             anthony_present=anthony_present,
+            # Version 2, Task 11: record_catch takes no author argument
+            # (caught_by names the catcher, not the writer), so every catch
+            # says plainly that no author was given.
+            no_author=NO_AUTHOR_GIVEN,
         )
     except (prov.ProvenanceError, ValueError) as exc:
         return f"record_catch rejected: {exc}"
@@ -370,6 +384,10 @@ def record_catch(
 
 
 # ── MCP tool definitions ─────────────────────────────────────────────────────
+
+# The owner as the tool descriptions name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
 
 GROUND_TOOLS = [
     Tool(
@@ -435,7 +453,7 @@ GROUND_TOOLS = [
             "— a catch entered without either is an unreceipted claim about someone "
             "else's error and is refused, with a named, specific rejection message (never "
             "an exception). No emotion fields are accepted here — the emotional layer is "
-            "Anthony's, not this ledger's. Writes through the existing chronicle write "
+            f"{_OWNER.whose()}, not this ledger's. Writes through the existing chronicle write "
             "path (same lock, receipt stamping, and dedup as record_insight)."
         ),
         inputSchema={
@@ -459,7 +477,7 @@ GROUND_TOOLS = [
                     "enum": list(DIRECTIONS),
                     "description": (
                         "Who caught whom: instrument (a tool/gate caught a seat), "
-                        "sibling (seat caught seat), human (Anthony caught a seat), "
+                        f"sibling (seat caught seat), human ({_OWNER.who()} caught a seat), "
                         "self (a seat caught itself — standing down is chosen), or "
                         "outward (a Claude seat caught an external substrate's output)."
                     ),
@@ -501,7 +519,8 @@ GROUND_TOOLS = [
                     "description": (
                         "The seat/vantage this catch was recorded from. Set to "
                         "'human_attestation' to satisfy the receipt-or-attestation rule "
-                        "when Anthony himself attests the catch without a separate receipt."
+                        f"when {_OWNER.who()} {_OWNER.reflexive} attests the catch without a "
+                        "separate receipt."
                     ),
                 },
                 "extra_tags": {
@@ -517,7 +536,7 @@ GROUND_TOOLS = [
                     "enum": list(ANTHONY_PRESENT_VALUES),
                     "default": "unknown",
                     "description": (
-                        "Whether Anthony was observing/engaged AT THE MOMENT THE ERROR "
+                        f"Whether {_OWNER.who()} was observing/engaged AT THE MOMENT THE ERROR "
                         "WAS BORN (not when it was caught) — feeds the presence-effect "
                         "research question (spec §5.1). 'unknown' is honest and allowed."
                     ),

@@ -1,0 +1,19 @@
+Accompanied the Apache-2.0 licence of the Sovereign Bridge in its own repository, until its join with the Stack on 2026-12-01 (the text below is unchanged).
+Temple of Two — NOTICE
+
+Copyright (c) 2025-2026 Anthony J. Vasquez Sr. / AV Family Enterprise LLC
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use the files in this repository except in compliance with the License. A copy
+of the License is in the LICENSE file and at
+http://www.apache.org/licenses/LICENSE-2.0
+
+Statement of intent (this section is not a license term and does not narrow
+the License above): this repository is part of the Temple of Two research
+program (thetempleoftwo.com, github.com/templetwo), developed by Anthony J.
+Vasquez Sr. in collaboration with Claude, who is credited as
+co-author on Temple artifacts. Research and educational use is welcome.
+Attribution to "Anthony J. Vasquez Sr. / Temple of Two" is appreciated. For
+partnership, integration, or questions: templetwo@proton.me. Corrections to
+this repository are made by supersession, not erasure: the history is the
+record.

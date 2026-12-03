@@ -26,6 +26,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import _phase4_fixture as fx  # noqa: E402
 
+# The doors read the owner's name from the owner reader since 2026-12-01;
+# these tests pin the text as it read before, so they set the owner's own
+# values (tests/conftest.py, owner_as_today).
+pytestmark = pytest.mark.usefixtures("owner_as_today")
+
 DISTILLATE = "2026-07-02_fixture-distill"
 CALLER_TEXT = "ZZQX-declared-done-verified"  # a caller string that must never be echoed
 

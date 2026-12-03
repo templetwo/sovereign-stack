@@ -167,7 +167,12 @@ def test_tool_with_no_registered_resolver_is_unresolvable(tmp_path):
 def test_target_that_is_a_protected_record_is_critical(tmp_path):
     (tmp_path / "chronicle").mkdir(parents=True)
     (tmp_path / "chronicle" / "protected.jsonl").write_text(
-        json.dumps({"claim_id": "claim-protected-1", "designated_by": "Anthony"}) + "\n"
+        # "action" added 2026-12-02: the shared strict reader refuses a line with
+        # no action (it is not a designation the fold can use).
+        json.dumps(
+            {"action": "protect", "claim_id": "claim-protected-1", "designated_by": "Anthony"}
+        )
+        + "\n"
     )
     _store(tmp_path, "comms", [{"id": "claim-protected-1"}])
     args = {"message_id": "claim-protected-1"}
@@ -183,7 +188,11 @@ def test_protected_index_is_consulted_by_reference_only(tmp_path):
     and must not require any content field to be present."""
     (tmp_path / "chronicle").mkdir(parents=True)
     (tmp_path / "chronicle" / "protected.jsonl").write_text(
-        json.dumps({"claim_id": "c1", "stakes_archive_id": "a1", "reason": "x"}) + "\n"
+        # "action" added 2026-12-02 (the shared strict reader requires it).
+        json.dumps(
+            {"action": "protect", "claim_id": "c1", "stakes_archive_id": "a1", "reason": "x"}
+        )
+        + "\n"
     )
     assert protected_ids(tmp_path) == {"c1", "a1"}
 

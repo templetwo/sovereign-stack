@@ -6,11 +6,11 @@ Bridge CLI — human approval console for the OpenAI bridge.
 Usage (after install or python -m invocation):
     bridge list-pending
     bridge show <proposal_id>
-    bridge approve <proposal_id>
+    bridge approve <proposal_id> --by "..."
     bridge reject <proposal_id> --reason "..." --by "..."
     bridge reject <proposal_id> --reason "..." --by "..." --revoke-approval
     bridge needs-revision <proposal_id> --reason "..."
-    bridge commit <proposal_id> [--live]
+    bridge commit <proposal_id> --by "..." [--live]
     bridge audit-tail [--n 20]
     bridge verify-chain
 
@@ -20,6 +20,8 @@ Live commit is disabled by default. Pass --live explicitly to commit.
 import json
 import sys
 from pathlib import Path
+
+from sovereign_stack.provenance import default_sovereign_root
 
 import click
 
@@ -33,9 +35,19 @@ from .pending_writes import (
     needs_revision_pending_write,
     reject_pending_write,
 )
+from .pending_writes import _pending_dir as _queue_dir
 
-PENDING_DIR = Path.home() / ".sovereign" / "openai_bridge" / "pending_writes"
-AUDIT_LOG = Path.home() / ".sovereign" / "openai_bridge" / "audit" / "audit.jsonl"
+# The same folder pending_writes writes to, resolved at use (2026-12-01): the
+# import-time value is kept under this name for callers that rebind it, and
+# show() reads _show_dir(), which honours a rebound PENDING_DIR and otherwise
+# asks pending_writes for the folder in use now.
+PENDING_DIR = _queue_dir()
+_PENDING_DIR_AT_IMPORT = PENDING_DIR
+AUDIT_LOG = default_sovereign_root() / "openai_bridge" / "audit" / "audit.jsonl"
+
+def _show_dir() -> Path:
+    return PENDING_DIR if PENDING_DIR is not _PENDING_DIR_AT_IMPORT else _queue_dir()
+
 
 # ── Colour helpers ────────────────────────────────────────────────────────────
 
@@ -148,7 +160,7 @@ def list_pending(status: str | None):
 @click.argument("proposal_id")
 def show(proposal_id: str):
     """Show full details for a proposal."""
-    matches = list(PENDING_DIR.glob(f"*{proposal_id[:8]}*.json"))
+    matches = list(_show_dir().glob(f"*{proposal_id[:8]}*.json"))
     if not matches:
         click.echo(f"No proposal found for id: {proposal_id}", err=True)
         sys.exit(1)
@@ -176,6 +188,10 @@ def show(proposal_id: str):
 
     if d.get("reviewed_by"):
         click.echo(f"  Reviewed: {d['reviewed_by']} at {str(d.get('reviewed_at',''))[:19]}")
+    if d.get("status") in ("committed", "commit_failed"):
+        # Who ordered the commit. A proposal committed before 2026-12-01 has
+        # no committed_by key: said as not recorded, never filled in.
+        click.echo(f"  Commit ordered by: {d.get('committed_by') or '(not recorded)'}")
 
     if d.get("revision_notes"):
         click.echo(f"  Notes:    {d['revision_notes']}")
@@ -211,7 +227,7 @@ def approve(proposal_id: str, by: str):
             f"Approved: {_short(p.proposal_id)}  [{p.tool}]  "
             f"by={p.reviewed_by}  status={_status_label(p.status)}"
         )
-        click.echo("  Run 'bridge commit <id>' to execute (still mocked unless --live).")
+        click.echo("  Run 'bridge commit <id> --by <name>' to execute (still mocked unless --live).")
     except (FileNotFoundError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
@@ -288,7 +304,8 @@ def needs_revision(proposal_id: str, notes: str, by: str):
     default=False,
     help="Write to the Stack for real. Without this flag, shows what would happen.",
 )
-def commit(proposal_id: str, live: bool):
+@click.option("--by", required=True, help="Reviewer identity — REQUIRED. Name yourself; automated callers must not inherit a human's name.")
+def commit(proposal_id: str, live: bool, by: str):
     """
     Commit an approved proposal.
 
@@ -298,7 +315,7 @@ def commit(proposal_id: str, live: bool):
     ChatGPT cannot trigger --live. This terminal is the commit boundary.
     """
     try:
-        p = commit_pending_write(proposal_id, live=live)
+        p = commit_pending_write(proposal_id, live=live, committed_by=by)
         result = p.commit_result or {}
 
         if not live:

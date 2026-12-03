@@ -47,6 +47,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .owner import cap, read_owner
+
 GATE_POLICY_VERSION = "gate-v1"
 
 # Discover queues by SHAPE, not by NAME. The first version of this globbed
@@ -67,7 +69,8 @@ _DIR_TO_SOURCE = {
 # Who each status is waiting on. Read from data, but labelled from here; an
 # unrecognised status is labelled "unknown" rather than dropped.
 _STATUS_OWNER = {
-    "pending": "anthony — human ratification gate",
+    # "pending" names the owner at call time: see _status_owner().
+    "pending": "<<owner>> — human ratification gate",
     "approved": "HQ — approved but not yet committed to the chronicle",
     "needs_revision": "the proposing seat — but see needs_revision_is_terminal",
     "rejected": "closed — no further action",
@@ -108,6 +111,16 @@ _BOOKKEEPING_TOOLS = frozenset(
 )
 
 
+def _status_owner(status: str) -> str:
+    """Who a status waits on, as a label. "pending" waits on the owner, named
+    through the owner reader in lower case as this label always wrote it
+    ("anthony — human ratification gate" for the first owner; "the owner of
+    this stack — ..." with none set). The owner-everywhere build, 2026-12-01.
+    TEXT ONLY: the statuses and their order are unchanged."""
+    label = _STATUS_OWNER.get(status, "unknown")
+    return label.replace("<<owner>>", read_owner().who().lower())
+
+
 def _sovereign_root(root: Path | str | None) -> Path:
     return Path(root) if root is not None else Path.home() / ".sovereign"
 
@@ -133,6 +146,20 @@ def _parse_ts(raw: str, now: datetime) -> tuple[datetime, int]:
     return dt, age
 
 
+def _proposal_moment(raw) -> datetime:
+    """A proposal timestamp as a moment, for ORDERING (2026-12-02). Same rule
+    as _parse_ts (a naive value is UTC: the proposal writer's own convention),
+    but it never raises: an unreadable value sorts oldest. Needed because the
+    queue now holds two spellings, aware UTC and, since the Local Time Law's
+    part 3, the owner's local time with its offset, and min() over the TEXT
+    picked the wrong "oldest" whenever the two were mixed."""
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _measure_substrate(source: str, now: datetime) -> dict:
     """Census one substrate through the console's own dispatcher."""
     from bridge_core.cli import _SubstrateOps
@@ -152,7 +179,7 @@ def _measure_substrate(source: str, now: datetime) -> dict:
         "status": "measured",
         "total_proposals": len(rows),
         "by_status": dict(sorted(by_status.items(), key=lambda kv: -kv[1])),
-        "waiting_on": {s: _STATUS_OWNER.get(s, "unknown") for s in sorted(by_status)},
+        "waiting_on": {s: _status_owner(s) for s in sorted(by_status)},
         "pending_by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])),
         "pending_claim_bearing": sum(n for t, n in by_tool.items() if t not in _BOOKKEEPING_TOOLS),
         "pending_bookkeeping": sum(n for t, n in by_tool.items() if t in _BOOKKEEPING_TOOLS),
@@ -160,7 +187,7 @@ def _measure_substrate(source: str, now: datetime) -> dict:
 
     stamped = [r for r in pending if r.get("timestamp")]
     if stamped:
-        oldest = min(stamped, key=lambda r: r["timestamp"])
+        oldest = min(stamped, key=lambda r: (_proposal_moment(r["timestamp"]), str(r["timestamp"])))
         _, age = _parse_ts(oldest["timestamp"], now)
         out["oldest_pending_date"] = str(oldest["timestamp"])[:10]
         out["oldest_pending_age_days"] = age
@@ -266,7 +293,10 @@ def measure_gate(now: datetime, root: Path | str | None = None) -> dict:
         "any_unmeasured": any(s.get("status") == "unmeasured" for s in substrates.values()),
         "substrates": substrates,
         "drain": {
-            "who": "Anthony only — ratification is the human gate, never a seat's call",
+            "who": (
+                f"{cap(read_owner().who())} only — ratification is the human gate, "
+                "never a seat's call"
+            ),
             "console": "~/sovereign-stack/venv/bin/bridge --source <substrate> list-pending",
             "hq_role": "HQ reviews and recommends; it does not approve, commit, or reject",
         },

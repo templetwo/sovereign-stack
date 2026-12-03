@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from sovereign_stack import lived as lived_mod
 from sovereign_stack.handoff import HandoffEngine, format_handoff_for_surface
 from sovereign_stack.memory import ExperientialMemory
 from sovereign_stack.witness import (
@@ -50,6 +51,14 @@ def _format_open_threads(memory: ExperientialMemory, limit: int) -> str:
         return "(no open threads)"
     lines: list[str] = []
     for t in threads:
+        # A person's lived entry is never printed at a door (lived.py, the
+        # one rule, 2026-12-01). This context becomes the scribe's greeting,
+        # printed in the SCRIBE block at the full door, and it is sent to the
+        # scribe's model: a lived row goes in as its date, label and the call
+        # that reads it, never its words.
+        if lived_mod.shows_as_lived(t):
+            lines.append(f"• {lived_mod.thread_door_row(t)}")
+            continue
         domain = t.get("domain", "?")
         question = t.get("question", "").strip()
         # Use format_threads_with_age for ages where available; fall back here
@@ -89,6 +98,10 @@ def _format_recent_activity(memory: ExperientialMemory, days: int, limit: int) -
         return f"(no activity in the last {days} days)"
     lines: list[str] = []
     for i in insights:
+        if lived_mod.shows_as_lived(i):  # see _format_open_threads
+            lines.append(lived_mod.door_row(i))
+            lines.append("")
+            continue
         ts = i.get("timestamp", "")[:19]
         domain = i.get("_domain_dir") or i.get("domain", "?")
         layer = i.get("layer", "?")
@@ -115,6 +128,10 @@ def _format_persistent_markers(
         return "(no persistent markers above threshold)"
     lines: list[str] = []
     for i in insights:
+        if lived_mod.shows_as_lived(i):  # see _format_open_threads
+            lines.append(lived_mod.door_row(i))
+            lines.append("")
+            continue
         ts = i.get("timestamp", "")[:10]
         domain = i.get("_domain_dir") or i.get("domain", "?")
         intensity = i.get("intensity", "?")

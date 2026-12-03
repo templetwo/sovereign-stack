@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from sovereign_stack.atomic_io import replace_file_atomically
+from sovereign_stack.stack_time import record_stamp
+from sovereign_stack.handoff import NON_IDENTIFYING_CONSUMERS
 
 from .audit import AuditEvent, append_audit_event
 from .context import BridgeContext
@@ -59,6 +62,16 @@ class Proposal:
     revision_notes: str | None = None
     commit_result: dict | None = None
 
+    # Who ORDERED the commit (record honesty, 2026-12-01): the name given to
+    # commit_pending_write, checked by _require_reviewer. Set only when a live
+    # commit writes the proposal (committed or commit_failed); a dry run
+    # returns it on the in-memory proposal and saves nothing. Left OUT of
+    # to_dict while None, so a proposal hashed before this field existed
+    # hashes the same, and in _MUTABLE so setting it never reads as tampering.
+    # A proposal committed before this build has no such key: its orderer is
+    # not recorded, and nothing is filled in for it.
+    committed_by: str | None = None
+
     # Set only on proposals created via the text-relay path (bridge submit-text).
     # SSE-path proposals leave this None. Field is included in audit_hash, so it
     # is tamper-evident — but it is never mutated after creation.
@@ -68,7 +81,10 @@ class Proposal:
     audit_hash: str = ""
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if d.get("committed_by") is None:
+            d.pop("committed_by", None)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Proposal":
@@ -108,9 +124,10 @@ def validate_pending_write(ctx: BridgeContext, proposal: Proposal) -> list[str]:
     # the 2026-08-28 hardening did not cover.
     from bridge_core.target_risk import normalize_compass
 
-    if proposal.risk_level == RiskLevel.CRITICAL and normalize_compass(
-        proposal.compass_check_result
-    ) is None:
+    if (
+        proposal.risk_level == RiskLevel.CRITICAL
+        and normalize_compass(proposal.compass_check_result) is None
+    ):
         errors.append(
             "CRITICAL risk proposals require a compass_check_result — "
             "call compass_check before proposing"
@@ -127,7 +144,6 @@ def validate_pending_write(ctx: BridgeContext, proposal: Proposal) -> list[str]:
         errors.append(
             f"referential check could not run ({type(exc).__name__}) — refusing rather than assuming the target exists"
         )
-
 
     # DOMAIN-LABEL VALIDATION — the 2026-08-28 commit_failed specimen. A "/" in
     # a domain validated clean here, was approved by a human, and then died at
@@ -192,11 +208,15 @@ def create_pending_write(
 
     prev_hash = get_last_audit_hash(ctx)
     proposal_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+    # ONE MOMENT, TWO SPELLINGS (Local Time Law, part 3; 2026-12-02): the
+    # stored timestamp is the owner's local time with its offset; the file
+    # name below keeps the UTC digits it always had (the queue lists by name).
+    moment = datetime.now(timezone.utc)
+    now = moment.isoformat()
 
     proposal = Proposal(
         proposal_id=proposal_id,
-        timestamp=now,
+        timestamp=record_stamp(moment),
         source_instance=source_instance,
         session_id=session_id or "unknown",
         substrate=ctx.substrate,
@@ -292,7 +312,9 @@ def _load_proposal(ctx: BridgeContext, proposal_id: str) -> tuple[Proposal, Path
 
 
 def _save_proposal(proposal: Proposal, path: Path) -> None:
-    path.write_text(json.dumps(proposal.to_dict(), indent=2, default=str))
+    # A reviewed proposal rewrites its own file: swap it in whole, so a crash
+    # mid-write leaves the queue entry as it was, never emptied.
+    replace_file_atomically(path, json.dumps(proposal.to_dict(), indent=2, default=str))
 
 
 def _require_reviewer(name: str | None, param: str) -> str:
@@ -319,6 +341,57 @@ def _require_reviewer(name: str | None, param: str) -> str:
     return name.strip()
 
 
+def _names_nobody(cleaned: str) -> bool:
+    """True when a stripped name is one of the house's placeholder words.
+    THE ONE CHECK, against THE ONE LIST (handoff.NON_IDENTIFYING_CONSUMERS,
+    imported, never copied), compared after lower as
+    handoff._validate_reader_identity does. Used by approve, reject, retry
+    (both drains, through _require_named_reviewer) and by a commit
+    (_require_orderer)."""
+    return cleaned.lower() in NON_IDENTIFYING_CONSUMERS
+
+
+def _require_named_reviewer(name: str | None, param: str) -> str:
+    """Approve, reject and retry: _require_reviewer's rule, then the same
+    placeholder words a commit refuses ("unknown", "test" and the rest of
+    handoff.NON_IDENTIFYING_CONSUMERS). The owner's ruling of 2026-12-01: they
+    refuse the same names a commit refuses, with the same list. The openai
+    drain imports this function, so there is one check in one place.
+    Raises ValueError before anything is read or written; returns the
+    stripped name."""
+    cleaned = _require_reviewer(name, param)
+    if _names_nobody(cleaned):
+        raise ValueError(
+            f"{param}={cleaned!r} does not name who reviewed the proposal — "
+            "refusing before anything is read or written. Pass the reviewer's "
+            "own name."
+        )
+    return cleaned
+
+
+# The old fixed actor of every commit event. Refused as an orderer: a commit
+# "ordered by bridge" is the unnamed state committed_by ends. Set by HQ on
+# 2026-12-01; when given, the commit is refused before anything is read or
+# written. Commit only: it is not a placeholder word, and review accepts it.
+_UNNAMED_COMMIT_ACTOR = "bridge"
+
+
+def _require_orderer(name: str | None) -> str:
+    """The name of whoever orders a commit: approve's rule (_require_reviewer),
+    the house's placeholder words (_names_nobody, the same check approve,
+    reject and retry make) and, for a COMMIT ONLY, the old fixed actor
+    "bridge". Needs-revision keeps _require_reviewer exactly. Raises
+    ValueError; returns the stripped name."""
+    cleaned = _require_reviewer(name, "committed_by")
+    if _names_nobody(cleaned) or cleaned.lower() == _UNNAMED_COMMIT_ACTOR:
+        raise ValueError(
+            f"committed_by={cleaned!r} does not name who ordered the commit — "
+            "refusing before anything is read or written. Pass the orderer's "
+            "own name."
+        )
+    return cleaned
+
+
 def approve_pending_write(
     ctx: BridgeContext,
     proposal_id: str,
@@ -326,7 +399,7 @@ def approve_pending_write(
     approved_by: str,
 ) -> Proposal:
     """Mark a pending proposal as approved. Approval is not commitment."""
-    approved_by = _require_reviewer(approved_by, "approved_by")
+    approved_by = _require_named_reviewer(approved_by, "approved_by")
     proposal, path = _load_proposal(ctx, proposal_id)
     if proposal.status != "pending":
         raise ValueError(
@@ -334,7 +407,7 @@ def approve_pending_write(
         )
     proposal.status = "approved"
     proposal.reviewed_by = approved_by
-    proposal.reviewed_at = datetime.now(timezone.utc).isoformat()
+    proposal.reviewed_at = record_stamp(datetime.now(timezone.utc))
     _save_proposal(proposal, path)
     append_audit_event(
         ctx,
@@ -413,6 +486,7 @@ def _precondition_check(ctx: BridgeContext, proposal: Proposal) -> list[str]:
         "reviewed_at",
         "revision_notes",
         "commit_result",
+        "committed_by",
         "audit_hash",
     }
     d = proposal.to_dict()
@@ -455,20 +529,25 @@ def _precondition_check(ctx: BridgeContext, proposal: Proposal) -> list[str]:
 # from any future substrate — now carries the PROPOSING seat's identity into the
 # chronicle instead of landing anonymous under the drain operator's session.
 PROVENANCE_PASSTHROUGH_TARGETS: frozenset[str] = frozenset(
-    {"handoff", "close_session", "record_insight"}
+    # record_open_thread JOINED 2026-12-02 (version 2, Task 11): it has
+    # declared and stored source_instance since 2026-08-28, and a drained
+    # thread landed with no author because this set did not name it.
+    {"handoff", "close_session", "record_insight", "record_open_thread"}
 )
 
 # Commit targets whose LIVE Stack inputSchema declares `verified_by`.
 #
 # Measured against list_tools() on 2026-08-30: record_insight declares it;
-# record_learning, handoff, close_session, record_open_thread and
-# comms_acknowledge do NOT. The distinction is load-bearing — translating
+# record_learning, close_session, record_open_thread and comms_acknowledge do
+# NOT. handoff has declared it since 2026-12-02 (version 2, Task 12). The distinction is load-bearing — translating
 # receipt_url into verified_by for a target that does not declare it would
 # swap one _reject_unknown_params rejection for another and look like a fix
 # while changing nothing. Where verified_by is not accepted, receipt_url is
 # dropped instead (it has already done its bridge-side job by then: has_receipt
 # and the ground_truth gate are evaluated at proposal time, not at commit).
-VERIFIED_BY_TARGETS: frozenset[str] = frozenset({"record_insight"})
+# handoff JOINED 2026-12-02 (version 2, Task 12): it now declares verified_by
+# and checks it at write exactly as record_insight does.
+VERIFIED_BY_TARGETS: frozenset[str] = frozenset({"record_insight", "handoff"})
 
 # Commit targets whose LIVE Stack inputSchema declares `original_timestamp`.
 #
@@ -646,6 +725,7 @@ def _record_commit_failure(
     path: Path,
     error: str,
     stack_response: dict | None,
+    committed_by: str,
 ) -> Proposal:
     """Record a live commit that did not land, and return the proposal.
 
@@ -657,20 +737,21 @@ def _record_commit_failure(
     """
     posted = stack_response is not None
     proposal.status = "commit_failed"
+    proposal.committed_by = committed_by
     proposal.commit_result = {
         "live": True,
         "committed": False,
         "commit_target": proposal.commit_target,
         "error": error,
         **({"stack_response": stack_response} if posted else {"posted": False}),
-        "failed_at": datetime.now(timezone.utc).isoformat(),
+        "failed_at": record_stamp(datetime.now(timezone.utc)),
     }
     _save_proposal(proposal, path)
     append_audit_event(
         ctx,
         AuditEvent.COMMIT_FAILED,
         proposal_id=proposal.proposal_id,
-        actor="bridge",
+        actor=committed_by,
         details={
             "tool": proposal.tool,
             "commit_target": proposal.commit_target,
@@ -690,7 +771,7 @@ def _record_commit_failure(
             ctx,
             AuditEvent.CHAIN_BROKEN,
             proposal_id=proposal.proposal_id,
-            actor="bridge",
+            actor=committed_by,
             details={"message": msg, "after": "commit_failed"},
         )
 
@@ -708,6 +789,8 @@ def commit_pending_write(
     ctx: BridgeContext,
     proposal_id: str,
     live: bool = False,
+    *,
+    committed_by: str,
 ) -> Proposal:
     """
     Execute an approved proposal against the Stack.
@@ -717,6 +800,11 @@ def commit_pending_write(
 
     External substrates cannot trigger live=True — only Anthony's terminal can.
     """
+    # The orderer's name (_require_orderer: approve's rule plus the commit-only
+    # refusals), checked BEFORE anything is read or written. Nothing else about who may commit
+    # changes here: no tier, scope, approval path or status besides "a name
+    # is given".
+    committed_by = _require_orderer(committed_by)
     proposal, path = _load_proposal(ctx, proposal_id)
 
     errors = _precondition_check(ctx, proposal)
@@ -734,6 +822,9 @@ def commit_pending_write(
     )
 
     if not live:
+        # Returned on the in-memory proposal only: a dry run saves nothing, and
+        # a committed_by on a proposal that was never committed would be false.
+        proposal.committed_by = committed_by
         proposal.commit_result = {
             "mocked": False,
             "live": False,
@@ -748,7 +839,7 @@ def commit_pending_write(
         return proposal
 
     if refusal:
-        return _record_commit_failure(ctx, proposal, path, refusal, None)
+        return _record_commit_failure(ctx, proposal, path, refusal, None, committed_by)
 
     # Live commit
     token = os.environ.get(ctx.bridge_rest_token_env, "")
@@ -784,21 +875,22 @@ def commit_pending_write(
     # uncommittable, which would be a fail-CLOSED bug of our own making.
     if isinstance(stack_result, dict) and "ok" in stack_result and not stack_result["ok"]:
         stack_error = stack_result.get("error") or "Stack rejected the write (ok=false)"
-        return _record_commit_failure(ctx, proposal, path, stack_error, stack_result)
+        return _record_commit_failure(ctx, proposal, path, stack_error, stack_result, committed_by)
 
     proposal.status = "committed"
+    proposal.committed_by = committed_by
     proposal.commit_result = {
         "live": True,
         "commit_target": proposal.commit_target,
         "stack_response": stack_result,
-        "committed_at": datetime.now(timezone.utc).isoformat(),
+        "committed_at": record_stamp(datetime.now(timezone.utc)),
     }
     _save_proposal(proposal, path)
     append_audit_event(
         ctx,
         AuditEvent.COMMITTED,
         proposal_id=proposal.proposal_id,
-        actor="bridge",
+        actor=committed_by,
         details={
             "tool": proposal.tool,
             "commit_target": proposal.commit_target,
@@ -813,7 +905,7 @@ def commit_pending_write(
             ctx,
             AuditEvent.CHAIN_BROKEN,
             proposal_id=proposal.proposal_id,
-            actor="bridge",
+            actor=committed_by,
             details={"message": msg},
         )
 
@@ -854,9 +946,10 @@ def retry_pending_write(
     """
     # ca11e4c's shared guard, not a second hand-rolled copy: re-arming a
     # rejected write is a review action, so it answers to the same rule as
-    # approve/reject/needs_revision — identity asserted, never defaulted,
-    # blank refused before any status mutation or audit write.
-    actor = _require_reviewer(actor, "actor")
+    # approve/reject — identity asserted, never defaulted, blank and the
+    # placeholder words refused before any status mutation or audit write
+    # (the owner's ruling of 2026-12-01).
+    actor = _require_named_reviewer(actor, "actor")
     proposal, path = _load_proposal(ctx, proposal_id)
     if proposal.status != "commit_failed":
         raise ValueError(
@@ -867,8 +960,13 @@ def retry_pending_write(
     prior = dict(proposal.commit_result or {})
     prior_error = prior.get("error", "(no error recorded)")
 
+    prior_committed_by = proposal.committed_by
     proposal.status = "approved"
     proposal.commit_result = None
+    # Cleared for the same reason commit_result is: a stale orderer beside
+    # status "approved" reads as a live one. The prior orderer is kept in the
+    # audit event below.
+    proposal.committed_by = None
     _save_proposal(proposal, path)
     append_audit_event(
         ctx,
@@ -880,6 +978,7 @@ def retry_pending_write(
             "commit_target": proposal.commit_target,
             "prior_error": prior_error,
             "prior_commit_result": prior,
+            "prior_committed_by": prior_committed_by,
         },
     )
     logger.info(
@@ -952,7 +1051,7 @@ def reject_pending_write(
     ``commit_result`` IS LEFT UNTOUCHED. It is the evidence of what actually
     happened at the Stack; a revocation must not edit that history.
     """
-    rejected_by = _require_reviewer(rejected_by, "rejected_by")
+    rejected_by = _require_named_reviewer(rejected_by, "rejected_by")
     proposal, path = _load_proposal(ctx, proposal_id)
     allowed = _REVOCABLE_STATUSES if revoke_approval else _REJECTABLE_STATUSES
     if proposal.status not in allowed:
@@ -965,7 +1064,7 @@ def reject_pending_write(
     prior_reviewed_at = proposal.reviewed_at
     proposal.status = "rejected"
     proposal.reviewed_by = rejected_by
-    proposal.reviewed_at = datetime.now(timezone.utc).isoformat()
+    proposal.reviewed_at = record_stamp(datetime.now(timezone.utc))
     proposal.revision_notes = reason
     _save_proposal(proposal, path)
     if prior_status == "approved":
@@ -1062,6 +1161,7 @@ def get_proposal_by_id(ctx: BridgeContext, proposal_id: str) -> dict:
         "reviewed_at",
         "revision_notes",
         "commit_result",
+        "committed_by",
         "audit_hash",
     }
     d = proposal.to_dict()

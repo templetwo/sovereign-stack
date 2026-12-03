@@ -48,6 +48,7 @@ from pathlib import Path
 
 from mcp.types import Tool
 
+from .instants import stamp_key
 from .memory import ExperientialMemory, _parse_iso, _write_instant_of, iter_thread_shards
 from .policies import PolicyRegistry
 from .protected import load_protected_fold
@@ -63,13 +64,14 @@ from .provenance import (
     has_legacy_marker,
     hash_file_bounded,
     iter_chronicle_entries,
-    load_supersessions,
     plugin_cache_roots,
+    read_supersession_ledger,
     token_overlap,
     under_chronicle_write_lock,
     validate_file_ref,
     verify_archive_ref,
 )
+from .stack_time import record_stamp
 from .witness import days_old
 
 # ── Receipt re-verify rows (design C1) ──
@@ -389,7 +391,7 @@ def build_family_record(
         raise FamilyError("member_thread_ids must name at least one thread")
     return {
         "action": action,
-        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp or record_stamp(datetime.now(timezone.utc)),  # owner local time
         "family_id": family_id,
         "label": label,
         "member_thread_ids": members,
@@ -459,12 +461,14 @@ def family_state(fold: dict[str, dict]) -> dict[str, dict]:
                 "label": "",
                 "primary_thread_id": None,
                 "member_thread_ids": [],
-                "_latest": "",
+                "_latest": None,
             },
         )
         state["member_thread_ids"].append(tid)
-        stamp = record.get("timestamp", "")
-        if stamp >= state["_latest"]:
+        # Latest by MOMENT (instants.stamp_key); ">=" keeps the old rule that
+        # a later record at the same stamp wins.
+        stamp = stamp_key(record.get("timestamp"))
+        if state["_latest"] is None or stamp >= state["_latest"]:
             state["_latest"] = stamp
             state["label"] = record.get("label", "")
             state["primary_thread_id"] = record.get("primary_thread_id")
@@ -564,7 +568,9 @@ def coalesce_triaged(threads: list[dict], fold: dict[str, dict]) -> list[dict]:
         reason = row.get("triage_reason", "")
         row["triage_reason"] = f"{reason}, {suffix}" if reason else suffix
         out.append(row)
-    out.sort(key=lambda r: (r.get("triage_score", 0.0), r.get("timestamp", "")), reverse=True)
+    out.sort(
+        key=lambda r: (r.get("triage_score", 0.0), *stamp_key(r.get("timestamp"))), reverse=True
+    )
     return out
 
 
@@ -764,7 +770,7 @@ def _load_threads_readonly(chronicle_root: Path) -> list[dict]:
         for record in _iter_jsonl(jsonl_file):
             if not record.get("resolved", False):
                 threads.append(record)
-    threads.sort(key=lambda t: t.get("timestamp", ""), reverse=True)
+    threads.sort(key=lambda t: stamp_key(t.get("timestamp")), reverse=True)
     return threads
 
 
@@ -782,6 +788,23 @@ def _suggest_label(questions: list[str]) -> str:
         key=lambda tok: (-counts[tok], tok),
     )[:3]
     return "-".join(shared) if shared else "thread-family"
+
+
+def _ledger_damage_note(sup_ledger) -> str | None:
+    """The digest's one line when the replaced-by ledger is damaged, else None."""
+    if not sup_ledger.damaged:
+        return None
+    from .memory import supersession_ledger_note
+
+    lines = None if sup_ledger.read_error is not None else sup_ledger.unreadable_lines
+    return supersession_ledger_note(
+        [
+            {
+                "_supersession_ledger_state": "damaged",
+                "_supersession_ledger_unreadable_lines": lines,
+            }
+        ]
+    )
 
 
 def _section(title: str, body: list[str], empty: str) -> list[str]:
@@ -852,7 +875,10 @@ def season_review(
     protected_fold = load_protected_fold(root)
     if protected_fold:
         entries = [e for e in entries if derive_claim_id(e) not in protected_fold]
-    sup_fold = fold_supersessions(load_supersessions(root / "supersessions.jsonl"))
+    # The new reader (record honesty, 2026-12-01): same records as
+    # load_supersessions, plus the ledger's condition, no raise on non-UTF-8.
+    sup_ledger = read_supersession_ledger(root / "supersessions.jsonl")
+    sup_fold = fold_supersessions(sup_ledger.records)
     fam_fold = fold_families(load_families(families_path))
     threads = _load_threads_readonly(root)
     policies = list(PolicyRegistry(policies_path).fold().values())
@@ -868,15 +894,25 @@ def season_review(
     if domain:
         scope += f' · domain: "{domain}"'
     lines.append(scope)
+    ledger_note = _ledger_damage_note(sup_ledger)
+    if ledger_note:
+        # One line, only when damaged (absent, the digest is as before).
+        lines.append(ledger_note)
     lines.append("")
 
     # ── 1. Supersession candidates ──
-    markers = [
-        e
-        for e in entries
-        if has_legacy_marker(e) and in_window(e) and in_domain(e.get("domain", ""))
-    ]
-    markers.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
+    # WITHHELD on a damaged ledger (HQ 2026-12-01): candidates computed from a
+    # partial ledger could propose replacing what is already replaced.
+    markers = (
+        []
+        if ledger_note
+        else [
+            e
+            for e in entries
+            if has_legacy_marker(e) and in_window(e) and in_domain(e.get("domain", ""))
+        ]
+    )
+    markers.sort(key=lambda e: stamp_key(e.get("timestamp")), reverse=True)
     seen_pairs: set[frozenset[str]] = set()
     sup_lines: list[str] = []
     for marker in markers:
@@ -893,7 +929,7 @@ def season_review(
                 continue
             seen_pairs.add(pair)
             # Older entry is the predecessor; the marker declares the correction.
-            pred, succ = sorted((other, marker), key=lambda e: e.get("timestamp", ""))
+            pred, succ = sorted((other, marker), key=lambda e: stamp_key(e.get("timestamp")))
             pred_id, succ_id = derive_claim_id(pred), derive_claim_id(succ)
             if pred_id in sup_fold:
                 continue  # already formalized in the ledger
@@ -915,7 +951,10 @@ def season_review(
     lines += _section(
         "1. SUPERSESSION CANDIDATES (legacy markers, token-Jaccard >= 0.5)",
         sup_lines,
-        "none — no marker-bearing entries overlap an unledgered predecessor.",
+        "withheld: the replaced-by ledger is damaged, so candidates from it could "
+        "propose replacing what is already replaced."
+        if ledger_note
+        else "none — no marker-bearing entries overlap an unledgered predecessor.",
     )
 
     # ── 2. Thread-family candidates ──
@@ -1108,8 +1147,9 @@ def season_review(
     for entry in entries:
         dom = entry.get("domain", "?")
         count_by_domain[dom] = count_by_domain.get(dom, 0) + 1
-        if entry.get("timestamp", "") > latest_by_domain.get(dom, ""):
-            latest_by_domain[dom] = entry.get("timestamp", "")
+        ts = entry.get("timestamp", "")
+        if dom not in latest_by_domain or stamp_key(ts) > stamp_key(latest_by_domain[dom]):
+            latest_by_domain[dom] = ts
     dormant = sorted(
         ((dom, days_old(ts)) for dom, ts in latest_by_domain.items() if days_old(ts) > window_days),
         key=lambda pair: pair[1],

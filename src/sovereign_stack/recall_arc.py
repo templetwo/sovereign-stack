@@ -15,6 +15,18 @@ import os
 import subprocess
 from datetime import datetime, timedelta
 
+# The arc is ordered by the MOMENT each stamp names, not its text (2026-12-01).
+# This file also runs as a standalone script, so the package reader is imported
+# absolutely and the text order is kept only where the package is not installed.
+try:
+    from sovereign_stack.instants import parse_stamp, stamp_key
+except ImportError:  # pragma: no cover - standalone copy without the package
+    parse_stamp = None
+
+    def stamp_key(raw):
+        return raw if isinstance(raw, str) else ""
+
+
 TOKEN = os.environ.get("STACK_TOKEN", "")
 BASE_URL = os.environ.get("STACK_URL", "https://stack.templetwo.com/api/call")
 
@@ -107,9 +119,15 @@ def recall_arc(
     # Phase 2: temporal neighborhood
     window = timedelta(hours=temporal_window_hours)
     for entry in direct[:5]:
-        try:
-            ts = datetime.fromisoformat(entry["timestamp"])
-        except (ValueError, KeyError):
+        ts = None
+        if parse_stamp is not None:
+            ts = parse_stamp(entry.get("timestamp"))
+        else:
+            try:
+                ts = datetime.fromisoformat(entry["timestamp"])
+            except (ValueError, KeyError):
+                ts = None
+        if ts is None:
             continue
         start = (ts - window).isoformat()
         end = (ts + window).isoformat()
@@ -179,7 +197,7 @@ def recall_arc(
             return []
 
     # Phase 6: sort and annotate
-    arc = sorted(seen.values(), key=lambda e: e.get("timestamp", ""))[:max_entries]
+    arc = sorted(seen.values(), key=lambda e: stamp_key(e.get("timestamp")))[:max_entries]
 
     for i, entry in enumerate(arc):
         layer = entry.get("layer", "")

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  DRAFT — NOT LOADED. Loading this plist replaces the live comms-dispatcher
+  and is Anthony's gate. Do not copy into ~/Library/LaunchAgents, do not
+  `launchctl load/bootstrap`, without his explicit go.
+
+  This is the SUCCESSOR plist for the watchman, kept under the SAME label as
+  the dispatcher it replaces — addresses outlast occupants. The old
+  comms_dispatcher.py polling loop retires only when Anthony holds that
+  ceremony; until then this file stays a .DRAFT.
+
+  Shape: launchd is the ear (mechanical, free). WatchPaths fire the sweep on
+  sound from the three proposal queues and the halts dir; StartInterval 1800
+  is the slow heartbeat sweep; ThrottleInterval 60 keeps a chatty queue from
+  stampeding. The sweep itself only wakes Grok (cosmic-cli ask) when deltas
+  exist — the LLM wakes on sound, never on the clock.
+
+  Paths assume the one repository (since 2026-12-01) is checked out at
+  ~/sovereign-stack, with the watchman at bridge/watchman/ inside it, and the
+  interpreter is that repository's own venv.
+
+  TEMPLATED: every absolute path below carries __HOME__ where your home
+  directory goes. Substitute before installing:
+
+      sed "s|__HOME__|$HOME|g" com.templetwo.comms-dispatcher.plist.DRAFT \
+        > ~/Library/LaunchAgents/com.templetwo.comms-dispatcher.plist
+
+  Do NOT write a literal ~ or $HOME into these values. launchd performs no
+  shell or tilde expansion in ProgramArguments, WatchPaths, StandardOutPath,
+  or StandardErrorPath — it would take them as literal paths, find nothing,
+  and the job would fail to start (or watch nothing) with no useful signal.
+  __HOME__ is left deliberately unresolvable so an unsubstituted install
+  fails loudly instead of silently going deaf.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.templetwo.comms-dispatcher</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__HOME__/sovereign-stack/venv/bin/python3</string>
+        <string>__HOME__/sovereign-stack/bridge/watchman/watchman_sweep.py</string>
+    </array>
+
+    <!-- launchd does NOT inherit a login shell's PATH. node lives under
+         /opt/homebrew and is invisible to `node` resolved off the default
+         PATH, which would turn the watchman's eyes off the moment this plist
+         loads (every preview -> metadata-only:sanitizer-failed) with no
+         signal. sanitizer.py resolves WATCHMAN_NODE_BIN -> /opt/homebrew/bin/node
+         -> /usr/local/bin/node -> node; PATH here is belt-and-braces for the
+         `git` call in the heartbeat surface. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>WATCHMAN_NODE_BIN</key>
+        <string>/opt/homebrew/bin/node</string>
+    </dict>
+
+    <key>WatchPaths</key>
+    <array>
+        <string>__HOME__/.sovereign/grok_bridge/pending_writes</string>
+        <string>__HOME__/.sovereign/openai_bridge/pending_writes</string>
+        <string>__HOME__/.sovereign/antigravity_connector/pending_writes</string>
+        <string>__HOME__/.sovereign/daemons/halts</string>
+    </array>
+
+    <!-- Slow sweep heartbeat: every 30 minutes even with no filesystem sound,
+         so the bridge-heartbeat, handoff-count, and comms-board surfaces
+         (which WatchPaths cannot hear) still get swept. -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+
+    <!-- Floor between launches: a burst of queue writes coalesces into one
+         sweep per minute at most. -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+
+    <!-- One baseline sweep at load to seed high-water state. -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/.sovereign/watchman/launchd.out</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.sovereign/watchman/launchd.err</string>
+</dict>
+</plist>

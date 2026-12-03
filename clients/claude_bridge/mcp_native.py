@@ -21,7 +21,9 @@ Stateless is a deliberate security choice, not a shortcut:
 
 Surface: a dedicated lowlevel Server ("sovereign-stack-claude") that delegates
 list_tools and call_tool to the NATIVE handlers in sovereign_stack.server —
-the full 94-tool surface, not a ring-filtered subset. The delegation wrapper
+the full published surface (whatever list_tools publishes; 94 tools when this
+was written, 40 since the version-2 retirement of 2026-12-02), not a
+ring-filtered subset. The delegation wrapper
 is where the destructive-tier gate lives; the native /sse and stdio transports
 never pass through it.
 """
@@ -36,6 +38,8 @@ import urllib.parse
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import TextContent
+
+from sovereign_stack.runway import static_guide_text
 
 from . import elevation, oauth, tiers
 
@@ -76,7 +80,34 @@ def _err(payload: dict):
     return [TextContent(type="text", text=json.dumps(payload, indent=2))]
 
 
-claude_server: Server = Server("sovereign-stack-claude")
+def _retired_answer(name: str) -> str | None:
+    """The server's own retirement text for a name it RETIRED, or None.
+
+    Added 2026-12-02 (version-2 build-out, rulings R4 A / R31 B). A seat on
+    claude.ai keeps the tool list it was given when its connector was
+    connected, so it can still call a name retired since. The OpenAI and Grok
+    doors answer such a call with the server's retirement text
+    (bridge_core.retired); this connector said "Unknown tool", which reads as
+    a typo or a broken Stack. Same one source, same words, in process: the
+    call is never proxied, classified, or pushed for a tap.
+
+    Any failure to reach that source (import or otherwise) returns None, so
+    the caller answers exactly as before (method_not_found), never an error of
+    this function's own.
+    """
+    try:
+        from bridge_core.retired import retired_name_answer
+
+        return retired_name_answer(
+            name, door="the Claude connector", callable_here=_registry_names or ()
+        )
+    except Exception:  # noqa: BLE001 — no retirement source: the old answer stands
+        return None
+
+
+# The guide as this server's MCP `instructions` (the runway, addendum 2,
+# 2026-12-01): read by the client in the initialize result, before any tool.
+claude_server: Server = Server("sovereign-stack-claude", instructions=static_guide_text())
 
 
 @claude_server.list_tools()
@@ -103,10 +134,47 @@ async def claude_call_tool(name: str, arguments: dict):
     # Reject fabricated tool names before anything else: a name that is not a
     # real registered tool never reaches the tier gate or the Door push.
     if not await _known_tool(name):
+        # A name the server RETIRED gets the server's own retirement text,
+        # still before the tier gate and the Door push: no tap is asked,
+        # nothing is written, nothing reaches the native dispatcher. Every
+        # other unknown name gets method_not_found exactly as before.
+        retired = _retired_answer(name)
+        if retired is not None:
+            return [TextContent(type="text", text=retired)]
         return _err({"error": "method_not_found", "detail": f"Unknown tool: {name}"})
 
-    if tiers.classify(name) == tiers.TIER_STEP_UP:
-        summary, req_hash = elevation.summarize_and_hash(name, arguments)
+    seat = arguments.get("source_instance")
+    if tiers.classify(name) == tiers.TIER_STEP_UP and tiers.waived_for_approved_seat(
+        name, grant.get("owner_tapped") is True, seat, grant.get("owner_tapped_seats")
+    ):
+        # R6: the owner approved this connection by his own tap AND approved
+        # this exact seat name on it by a later tap; both still in force (the
+        # family is live). No new tap for the full door. Logged with the name,
+        # so the trail shows whose handoffs the door signed.
+        elevation.audit(
+            "full_door_approved_seat",
+            tool=name,
+            seat=seat,
+            family=grant.get("family_id", "")[:12],
+            client=grant.get("client_id", "")[:20],
+        )
+    elif tiers.classify(name) == tiers.TIER_STEP_UP:
+        # R6, the name shown whole (2026-12-02): only where a name can be
+        # remembered (the full door, a connection carrying his authorize tap,
+        # a name that is not a placeholder) does the summary put the name
+        # first, whole and escaped (elevation.summarize_seat_call). Every other
+        # call is summarized exactly as before. The argument hash is the same
+        # either way, so what his tap binds is unchanged.
+        rememberable_call = (
+            name in tiers.APPROVED_CONNECTION_TOOLS
+            and grant.get("owner_tapped") is True
+            and oauth.rememberable_seat(seat)
+        )
+        shown_whole = False
+        if rememberable_call:
+            summary, req_hash, shown_whole = elevation.summarize_seat_call(name, arguments)
+        else:
+            summary, req_hash = elevation.summarize_and_hash(name, arguments)
         status = await elevation.ensure_elevation(
             tool=name,
             family_id=grant.get("family_id", ""),
@@ -119,7 +187,8 @@ async def claude_call_tool(name: str, arguments: dict):
             # reads this, relays the pairing code to the human, and re-calls
             # the tool after approval. An MCP client cannot block on a human.
             # Fold in the per-tool WHY (e.g. where_did_i_leave_off taps because
-            # it CONSUMES handoffs meant for whoever boots next at HQ) ahead of
+            # it shows the whole working state and signs handoffs for its
+            # reader; it CONSUMED them before the 2026-08-31 ledger) ahead of
             # the generic Door messaging, keeping the {error, tool, state,
             # pairing_code, detail} shape intact.
             detail = status.detail
@@ -137,12 +206,50 @@ async def claude_call_tool(name: str, arguments: dict):
             )
         # Consume the single-use elevation as we execute (per-use, not
         # per-window): the next call re-prompts for a fresh tap.
-        elevation.record_destructive_execution(
+        tapped_summary = elevation.record_destructive_execution(
             tool=name,
             family_id=grant.get("family_id", ""),
             client_id=grant.get("client_id", ""),
             req_hash=req_hash,
         )
+        # R6, per seat: his tap just approved this full-door call. If the
+        # connection carries his authorize tap and the tap he just gave
+        # showed this exact name whole, remember the name on the connection
+        # so later full-door calls under it are not asked again. A
+        # placeholder or missing name is never remembered.
+        # The tap he confirmed must have shown THIS summary: a request made
+        # under an older summary (one pending across a deploy) showed the name
+        # cut, so it remembers nothing.
+        shown_on_tap = shown_whole and tapped_summary == summary
+        if rememberable_call and not shown_on_tap:
+            # The bound was reached (elevation.SEAT_NAME_SHOWN_WHOLE_MAX_CHARS),
+            # or the tap showed another summary: not remembered. Said here,
+            # with the length, not the name.
+            elevation.audit(
+                "full_door_seat_not_remembered",
+                tool=name,
+                reason=(
+                    "name longer than the tap shows whole"
+                    if not shown_whole
+                    else "the confirmed tap showed a different summary"
+                ),
+                seat_length=len(seat),
+                bound=elevation.SEAT_NAME_SHOWN_WHOLE_MAX_CHARS,
+                family=grant.get("family_id", "")[:12],
+                client=grant.get("client_id", "")[:20],
+            )
+        if (
+            rememberable_call
+            and shown_on_tap
+            and oauth.remember_family_seat(grant.get("family_id", ""), seat)
+        ):
+            elevation.audit(
+                "full_door_seat_remembered",
+                tool=name,
+                seat=seat,
+                family=grant.get("family_id", "")[:12],
+                client=grant.get("client_id", "")[:20],
+            )
 
     _, native_handle_tool = _native()
     return await native_handle_tool(name, arguments)
@@ -205,6 +312,11 @@ async def handle_claude_mcp(scope, receive, send) -> None:
         "family_id": record.get("family_id", ""),
         "client_id": record.get("client_id", ""),
         "scope": record.get("scope", ""),
+        # The owner's own tap on this family's authorize, still in force
+        # because `record` is live (R6, 2026-12-02). Read fresh per request.
+        "owner_tapped": oauth.family_owner_tapped(record),
+        # The seat names his later taps approved on this family (R6 per seat).
+        "owner_tapped_seats": oauth.family_seats(record),
     }
     ctx_token = _current_grant.set(grant)
     try:

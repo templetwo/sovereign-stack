@@ -18,9 +18,11 @@ fallback credential on the same substrate.
 
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 from bridge_core import SubstrateIdentity, register_substrate
 
-_SOVEREIGN_ROOT = Path.home() / ".sovereign" / "openai_bridge"
+_SOVEREIGN_ROOT = default_sovereign_root() / "openai_bridge"
 
 OPENAI_IDENTITY = SubstrateIdentity(
     substrate="chatgpt-openai-bridge",

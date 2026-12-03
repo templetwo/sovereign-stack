@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>Sovereign Stack — Chronicle Explorer</title>
+<!-- The chronicle explorer (version 2 plan, step 9). Read-only. Every word on
+     this page comes from the server's /explorer/api routes, which decide what
+     may be sent before anything is sent: a lived entry arrives as its time,
+     layer, "lived entry" and label only; a protected record as its notice.
+     This page draws strings it is sent with textContent, never as HTML. -->
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/explorer/explorer.css">
+</head>
+<body>
+<div class="ex-shell">
+
+  <header class="ex-top">
+    <a class="ex-brand" href="/" title="Back to the console">
+      <span class="brand-mark" aria-hidden="true">†⟡†</span>
+      <span>
+        <span class="brand-title">Sovereign Stack</span>
+        <span class="brand-sub">CHRONICLE EXPLORER · READ ONLY</span>
+      </span>
+    </a>
+    <div class="ex-asof" id="ex-asof" role="status" aria-live="polite">Stack time: —</div>
+  </header>
+
+  <form class="ex-filters" id="ex-filters" autocomplete="off">
+    <label>Words <input type="search" id="f-q" placeholder="search by words" spellcheck="false"></label>
+    <label>Label <input type="text" id="f-domain" placeholder="any tag" spellcheck="false"></label>
+    <label>Layer
+      <select id="f-layer">
+        <option value="">any</option>
+        <option value="ground_truth">ground_truth</option>
+        <option value="hypothesis">hypothesis</option>
+        <option value="open_thread">open_thread</option>
+      </select>
+    </label>
+    <label>Seat <input type="text" id="f-seat" placeholder="exact seat" spellcheck="false"></label>
+    <label>From <input type="date" id="f-from"></label>
+    <label>To <input type="date" id="f-to"></label>
+    <button type="submit" class="ex-btn" id="f-go">Show</button>
+    <button type="button" class="ex-btn ex-btn-quiet" id="f-clear">Clear</button>
+  </form>
+  <p class="ex-hint">Dates without a time are the owner's local days. Lived entries and
+    protected records are matched only on what they show: time, layer and label.</p>
+
+  <main class="ex-main">
+    <section class="ex-list-col" aria-label="Entries">
+      <div class="ex-coverage" id="ex-coverage">—</div>
+      <ol class="ex-list" id="ex-list"></ol>
+      <div class="ex-pager">
+        <button type="button" class="ex-btn" id="p-prev" disabled>Previous</button>
+        <span id="p-where">—</span>
+        <button type="button" class="ex-btn" id="p-next" disabled>Next</button>
+      </div>
+    </section>
+    <section class="ex-detail" id="ex-detail" aria-label="Opened entry" aria-live="polite">
+      <p class="ex-empty">Open an entry to read it whole.</p>
+    </section>
+  </main>
+
+</div>
+<script src="/explorer/explorer.js"></script>
+</body>
+</html>

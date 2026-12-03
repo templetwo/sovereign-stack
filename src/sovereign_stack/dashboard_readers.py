@@ -63,6 +63,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import threading
 import time
@@ -70,7 +71,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import guardian_tools
+from . import dashboard, guardian_tools
+from .instants import stamp_key
 
 # ── Tunables (all named, none magic) ────────────────────────────────────────
 
@@ -415,20 +417,27 @@ def read_open_threads(limit: int = 6) -> dict | None:
                 continue
             if _is_resolved(record.get("resolved")):
                 continue
+            # A lived thread (lived.is_lived, the one rule) is sent by its
+            # time and label only, never its question (owner's ruling,
+            # 2026-12-01); dashboard.lived_locator_needed is that rule's call.
+            lived_thread = dashboard.lived_locator_needed(record)
             unresolved.append(
                 {
-                    "thread_id": record.get("thread_id"),
+                    "thread_id": None if lived_thread else record.get("thread_id"),
                     "domain": record.get("domain") or "",
-                    "question": record.get("question") or "",
+                    "question": dashboard.LIVED_PREVIEW_NOTICE
+                    if lived_thread
+                    else (record.get("question") or ""),
                     "timestamp": record.get("timestamp"),
                     "age_seconds": _age_seconds(record.get("timestamp")),
                 }
             )
 
-    unresolved.sort(
-        key=lambda t: _parse_ts(t["timestamp"]) or datetime.min.replace(tzinfo=timezone.utc),
-        reverse=True,
-    )
+    # Ordered by the stack's one stored-stamp reader (instants.stamp_key), so
+    # a zone-less chronicle thread sorts by its New York moment like every
+    # other read of the chronicle, not by this module's naive-as-UTC rule,
+    # which is for the arrival-gate request store (see _parse_ts).
+    unresolved.sort(key=lambda t: stamp_key(t["timestamp"]), reverse=True)
     newest_age = unresolved[0]["age_seconds"] if unresolved else None
 
     return {
@@ -1173,11 +1182,17 @@ def _fetch_bridge_heartbeat_uncached() -> dict | None:
         "bridge_commit": payload.get("bridge_commit"),
         "service_start_time": service_start,
         "service_uptime_seconds": _age_seconds(service_start),
-        # Design A4: true / false / null as the bridge said it, with its reason.
-        # Copied verbatim: null is "the bridge could not decide", never false,
-        # and both keys are None when the bridge predates the field.
+        # Design A4: true / false / null as the bridge said it. The flag is
+        # copied verbatim: null is "the bridge could not decide", never false,
+        # and both keys are None when the bridge predates the field. The REASON
+        # is not copied since 2026-12-02 (version 2 console, review DA11 a): it
+        # can carry git's error text and a folder path, so it is said in the
+        # console's own fixed words (plain_predates_reason), or "reason not
+        # shown". Key name, shape and position unchanged.
         "served_predates_head": payload.get("served_predates_head"),
-        "served_predates_head_reason": payload.get("served_predates_head_reason"),
+        "served_predates_head_reason": plain_predates_reason(
+            payload.get("served_predates_head"), payload.get("served_predates_head_reason")
+        ),
         "aperture_surfaces": aperture.get("surfaces"),
         "gate_total_pending_all_substrates": gate.get("total_pending_all_substrates"),
         "gate_total_pending_claim_bearing": gate.get("total_pending_claim_bearing"),
@@ -1283,4 +1298,879 @@ def read_comms() -> dict | None:
         "last_inbound_rowid": last_rowid,
         "unanswered_for_s": None,
         "age_seconds": round(spool_age, 1) if spool_age is not None else None,
+    }
+
+
+# ── WHAT IS RUNNING (version 2 console, 2026-12-02, piece D1) ───────────────
+#
+# On 2026-12-01 the owner restarted nothing and could not tell from the page
+# which code each process was running. Three commits answer it, and they come
+# from three different moments:
+#
+#   * the CONSOLE's own: read ONCE, when this process imported its code
+#     (capture_loaded, called at dashboard_web import), never at request time,
+#     so a console left running after the disk moved keeps saying what it
+#     loaded and the difference shows;
+#   * the STACK's: the bridge heartbeat's source_commit and service_start_time,
+#     which the bridge itself reads once at its start (bridge.py
+#     _compute_runtime_receipt). The bridge publishes them from `rev-parse
+#     --short`, whose length git chooses, so commits are compared by PREFIX,
+#     never by string equality;
+#   * the DISK's: HEAD of the repository this module runs from, re-read
+#     through the cache below.
+#
+# Three answers, never two: a commit that cannot be read makes the whole
+# comparison "cannot tell" (agree None), never "agree" and never "differ".
+# The bridge's own served_predates_head is shown as the bridge gave it, beside
+# the comparison, so this page never re-derives an answer that could
+# contradict the bridge's on the same screen.
+#
+# Not covered, and said so in the payload: the Stack's MCP server on port 3434
+# (sovereign-sse) publishes no commit and no start time, so what IT loaded
+# has no source here.
+
+#: How long one reading of the disk's HEAD is reused.
+#:   Who set it: the version 2 console build (D1), 2026-12-02.
+#:   Why: the page polls every 3 s; two git subprocesses per poll per open tab
+#:     buys nothing, since a commit or checkout is seen within this window.
+#:   Measured from: nothing measured; the bridge's own HEAD probe re-reads on
+#:     a similar order (bridge.py HEAD_PROBE_INTERVAL).
+#:   When reached: the next snapshot re-reads git; the section's age_seconds
+#:     says how old the reading is.
+DISK_HEAD_TTL_SECONDS = 10.0
+
+#: How long one git call may take before it counts as "could not read".
+#:   Who set it: the version 2 console build (D1), 2026-12-02.
+#:   Why: a wedged git must not hold a snapshot; the reading then says it
+#:     could not be read, with the reason.
+#:   Measured from: nothing measured; the same bound dashboard._git_recent_commits
+#:     and hq_push.ps_proc_start use for their subprocesses.
+#:   When reached: the commit reads as unknown and the verdict says why.
+GIT_TIMEOUT_SECONDS = 5.0
+
+#: The shortest commit prefix two readings are compared on.
+#:   Who set it: the version 2 console build (D1), 2026-12-02.
+#:   Why: git's default abbreviation is 7; a shorter string could match two
+#:     commits.
+#:   Measured from: git's own default (core.abbrev auto, minimum 7).
+#:   When reached: a reading shorter than this is "cannot tell", never a match.
+COMMIT_PREFIX_MIN = 7
+
+RUNNING_NOT_COVERED = (
+    "The Stack's MCP server (sovereign-sse, port 3434) publishes no commit and no "
+    "start time, so this panel cannot say what it loaded."
+)
+
+
+# The only reasons a git reading may give (HQ's review of D1, 2026-12-02,
+# finding 1). git's own error text can carry a folder path and is never sent
+# to a browser; every failure maps to one of these plain words.
+GIT_NOT_FOUND = "git not found"
+GIT_TIMED_OUT = "git timed out"
+GIT_NOT_A_REPOSITORY = "not a repository"
+GIT_EXITED_WITH_ERROR = "git exited with an error"
+GIT_GAVE_NO_COMMIT = "git gave no commit"
+GIT_REASONS = frozenset(
+    {GIT_NOT_FOUND, GIT_TIMED_OUT, GIT_NOT_A_REPOSITORY, GIT_EXITED_WITH_ERROR, GIT_GAVE_NO_COMMIT}
+)
+
+
+def _git_out(repo: Path, *args: str) -> tuple[str | None, str | None]:
+    """(stdout stripped, None) or (None, one of GIT_REASONS). Never raises,
+    and never returns git's own words."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, GIT_TIMED_OUT
+    except FileNotFoundError:
+        return None, GIT_NOT_FOUND
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, GIT_EXITED_WITH_ERROR
+    if proc.returncode != 0:
+        if "not a git repository" in (proc.stderr or "").lower():
+            return None, GIT_NOT_A_REPOSITORY
+        return None, GIT_EXITED_WITH_ERROR
+    return proc.stdout.strip(), None
+
+
+def git_head_state(repo: Path) -> dict:
+    """{"commit": full sha | None, "dirty": bool | None, "reason": one of
+    GIT_REASONS | None}.
+
+    `dirty` checks TRACKED files only, as the bridge does (untracked scratch
+    would peg it true for ever). Never raises."""
+    sha, why = _git_out(repo, "rev-parse", "HEAD")
+    if not sha or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return {"commit": None, "dirty": None, "reason": why or GIT_GAVE_NO_COMMIT}
+    status, why = _git_out(repo, "status", "--porcelain", "--untracked-files=no")
+    return {"commit": sha, "dirty": (bool(status) if status is not None else None), "reason": why}
+
+
+def _ps_start_to_utc(text) -> datetime | None:
+    """`ps -o lstart=` text (UTC, C locale), e.g. "Tue Dec  1 16:35:02 2026"."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        dt = datetime.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y")
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc)
+
+
+def capture_loaded(repo: Path, pid: int, proc_start=None) -> dict:
+    """What THIS process loaded, read once. Called by dashboard_web at import.
+
+    `proc_start(pid)` returns `ps -o lstart=` text in UTC (hq_push.ps_proc_start
+    in production; a test passes its own). The repository path stays on the
+    server: it is kept here for the disk reading and never serialised."""
+    head = git_head_state(repo)
+    started = None
+    started_reason = None
+    if proc_start is None:
+        started_reason = "no process-start reader was given"
+    else:
+        try:
+            raw = proc_start(pid)
+        except Exception as exc:  # noqa: BLE001 - a reading, never a crash
+            raw = None
+            started_reason = f"the process start could not be read: {type(exc).__name__}"
+        started = _ps_start_to_utc(raw)
+        if started is None and started_reason is None:
+            started_reason = "the process start could not be read from ps"
+    return {
+        "repo": Path(repo),
+        "commit": head["commit"],
+        "dirty": head["dirty"],
+        "reason": head["reason"],
+        "process_started_at": started,
+        "process_started_reason": started_reason,
+        "code_loaded_at": _now(),
+    }
+
+
+def _stack_moment(moment: datetime | None) -> dict | None:
+    """A moment as Stack time (stack_time.stack_time's four fields, or its
+    form with "unavailable"), or None when there is no moment."""
+    if moment is None:
+        return None
+    from .stack_time import stack_time  # late: keeps this module's imports light
+
+    return stack_time(moment)
+
+
+# ── The bridge's served-before-HEAD reason, in the console's own words ──────
+#
+# The bridge's served_predates_head_reason is free text, and some of its forms
+# carry git's own error output and a folder path (bridge.py
+# _served_predates_head, "git metadata unreadable: <git's words>"). The
+# console never forwards it (round 1 review of the version 2 console, DA11 a;
+# HQ's ruling 2026-12-02: every place the console forwards it, the older
+# `bridge_heartbeat` key included). Instead it recognises the shapes the
+# bridge writes, by their fixed opening words only, and says each in a fixed
+# plain sentence of its own; nothing after the opening words is ever read
+# into the answer. A reason that matches no known shape, or does not fit the
+# flag it came with, reads "reason not shown" and nothing more.
+PREDATES_REASON_NOT_SHOWN = "reason not shown"
+
+# (flag the shape belongs to, how it is matched, the console's sentence).
+# "eq" = the whole part equals the text; "pre" = the part starts with it.
+_PREDATES_SHAPES: tuple[tuple[bool | None, str, str, str], ...] = (
+    (True, "pre", "service started ", "the service started before HEAD's commit"),
+    (True, "pre", "HEAD ", "HEAD is not the commit the service loaded"),
+    (
+        True,
+        "eq",
+        "working tree dirty at service start",
+        "the working tree was dirty at service start",
+    ),
+    (True, "eq", "working tree dirty", "the working tree is dirty now"),
+    (
+        False,
+        "pre",
+        "service started ",
+        "the service started at or after HEAD's commit, HEAD is the commit it loaded, "
+        "and the working tree was clean at start and now",
+    ),
+    (None, "eq", "service start time unknown", "the service start time is unknown"),
+    (
+        None,
+        "eq",
+        "HEAD has not been read since service start",
+        "HEAD has not been read since the service started",
+    ),
+    (None, "pre", "HEAD reading is stale", "the HEAD reading is stale"),
+    (None, "pre", "git metadata unreadable", "git metadata could not be read"),
+    (
+        None,
+        "pre",
+        "the commit the service loaded is unknown",
+        "the commit the service loaded is unknown",
+    ),
+    (
+        None,
+        "eq",
+        "working tree state at service start unknown",
+        "the working tree state at service start is unknown",
+    ),
+    (None, "pre", "working tree state unreadable", "the working tree state could not be read"),
+    (None, "pre", "served_predates_head could not be derived", "the bridge could not derive it"),
+)
+
+# Each True-shape part must also carry the words that tell its two "starts
+# with" shapes apart, so a part is never read as the wrong one.
+_PREDATES_TRUE_MARKERS = {
+    "the service started before HEAD's commit": " before HEAD ",
+    "HEAD is not the commit the service loaded": " is not the commit the service loaded, ",
+}
+_PREDATES_FALSE_MARKER = " at or after HEAD "
+_PREDATES_OWN_WORDS: dict[bool | None, frozenset[str]] = {
+    flag: frozenset(plain for f, _how, _words, plain in _PREDATES_SHAPES if f is flag)
+    for flag in (True, False, None)
+}
+
+
+def plain_predates_reason(flag, text) -> str | None:
+    """The console's own sentence for the bridge's served-before-HEAD reason.
+
+    None when the bridge sent no reason (a bridge older than the field);
+    otherwise one fixed sentence per recognised part, or "reason not shown".
+    Never a word of the bridge's text beyond the fixed opening it matched."""
+    if text is None:
+        return None
+    if not isinstance(text, str) or flag not in (True, False, None):
+        return PREDATES_REASON_NOT_SHOWN
+    # Already the console's own words (read_running reads the projection that
+    # fetch_bridge_heartbeat has already put in these words): returned as is.
+    if text == PREDATES_REASON_NOT_SHOWN or all(
+        p in _PREDATES_OWN_WORDS.get(flag, ()) for p in text.split("; ")
+    ):
+        return text
+    parts = text.split("; ") if flag is True else [text]
+    said: list[str] = []
+    for part in parts:
+        sentence = None
+        for shape_flag, how, words, plain in _PREDATES_SHAPES:
+            if shape_flag is not flag:
+                continue
+            if (how == "eq" and part == words) or (how == "pre" and part.startswith(words)):
+                marker = _PREDATES_TRUE_MARKERS.get(plain) if flag is True else None
+                if marker is not None and marker not in part:
+                    continue
+                if flag is False and _PREDATES_FALSE_MARKER not in part:
+                    continue
+                sentence = plain
+                break
+        if sentence is None:
+            return PREDATES_REASON_NOT_SHOWN
+        said.append(sentence)
+    return "; ".join(said)
+
+
+_COMMIT_HEX = re.compile(r"^[0-9a-f]{7,64}$")
+_VERSION_TEXT = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$")
+
+
+def _valid_commit(value) -> str | None:
+    """A commit reading from outside this process: 7 to 64 lowercase hex
+    characters, else None ("cannot tell")."""
+    if isinstance(value, str) and _COMMIT_HEX.fullmatch(value.strip().lower()):
+        return value.strip().lower()
+    return None
+
+
+def _same_commit(a, b) -> bool | None:
+    """True/False on two readings by prefix, None when either is unknown."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return None
+    a, b = a.strip().lower(), b.strip().lower()
+    if len(a) < COMMIT_PREFIX_MIN or len(b) < COMMIT_PREFIX_MIN:
+        return None
+    return a.startswith(b) or b.startswith(a)
+
+
+def _short(sha) -> str | None:
+    return sha[:COMMIT_PREFIX_MIN] if isinstance(sha, str) and sha else None
+
+
+def _disk_head(repo: Path) -> dict:
+    """git HEAD of the repository on disk, cached, and single-flight (HQ's
+    review of D1, finding 3): requests arriving together run ONE git, and a
+    failure or a timeout is cached like a success, so a stuck git is not
+    started again on every request until the TTL runs out."""
+    key = f"disk_head:{repo}"
+    hit = _cache_get(key, DISK_HEAD_TTL_SECONDS)
+    if hit is not None:
+        return hit[0]
+    with _single_flight(key):
+        hit = _cache_get(key, DISK_HEAD_TTL_SECONDS)
+        if hit is not None:
+            return hit[0]
+        try:
+            reading = git_head_state(repo)
+        except Exception:  # noqa: BLE001 - a reading, never a crash
+            reading = {"commit": None, "dirty": None, "reason": GIT_EXITED_WITH_ERROR}
+        reading = {**reading, "age_seconds": 0.0}
+        _cache_put(key, reading)
+        return reading
+
+
+def read_running(loaded: dict) -> dict:
+    """The WHAT IS RUNNING section. `loaded` is capture_loaded's answer.
+
+    `agree` is True only when every reading was taken and is clean: the three
+    commits match, neither tree has uncommitted changes, and the bridge says
+    it does not predate HEAD. A difference among the readings that were
+    taken makes it False, and the words say which. Otherwise, a reading that
+    could not be taken makes it None, "cannot tell", and the words name it.
+    `complete` is True only when every reading was taken, so a missing
+    reading is never hidden by a difference either (HQ's review of D1,
+    finding 2, and its second message)."""
+    disk = _disk_head(loaded["repo"])
+    hb = fetch_bridge_heartbeat()
+    hb_ok = isinstance(hb, dict)
+
+    console_c = loaded.get("commit")
+    disk_c = disk.get("commit")
+    stack_c = _valid_commit(hb.get("source_commit")) if hb_ok else None
+
+    console_vs_disk = _same_commit(console_c, disk_c)
+    stack_vs_disk = _same_commit(stack_c, disk_c)
+    loaded_dirty = loaded.get("dirty")
+    disk_dirty = disk.get("dirty")
+    predates = hb.get("served_predates_head") if hb_ok else None
+    if not isinstance(predates, bool):
+        predates = None
+    # The console's own words, never the bridge's text (review DA11 a).
+    predates_reason = (
+        plain_predates_reason(predates, hb.get("served_predates_head_reason")) if hb_ok else None
+    )
+
+    lines: list[str] = []
+    if console_c is None:
+        lines.append(f"Cannot tell what the console loaded: {loaded.get('reason') or 'unknown'}.")
+    if disk_c is None:
+        lines.append(f"Cannot tell what is on disk: {disk.get('reason') or 'unknown'}.")
+    if not hb_ok:
+        lines.append("Cannot tell what the Stack serves: the bridge heartbeat could not be read.")
+    elif stack_c is None:
+        lines.append("Cannot tell what the Stack serves: its heartbeat names no valid commit.")
+
+    if console_vs_disk is False:
+        lines.append(
+            f"The console is not running the commit on disk: it loaded {_short(console_c)} "
+            f"when its process started; the disk now has {_short(disk_c)}. "
+            "The console has not been restarted since."
+        )
+    if stack_vs_disk is False:
+        lines.append(
+            f"The Stack is not serving the commit on disk: it serves {_short(stack_c)}; "
+            f"the disk now has {_short(disk_c)}."
+        )
+    if loaded_dirty is True:
+        lines.append("The console loaded a tree with uncommitted changes to tracked files.")
+    elif loaded_dirty is None and console_c is not None:
+        lines.append(
+            "Cannot tell whether the console loaded uncommitted changes: "
+            f"{loaded.get('reason') or 'unknown'}."
+        )
+    if disk_dirty is True:
+        lines.append("The disk has uncommitted changes to tracked files.")
+    elif disk_dirty is None and disk_c is not None:
+        lines.append(
+            f"Cannot tell whether the disk has uncommitted changes: {disk.get('reason') or 'unknown'}."
+        )
+    if hb_ok:
+        if predates is True:
+            lines.append(
+                f"The bridge itself says it predates HEAD: {predates_reason or 'no reason given'}."
+            )
+        elif predates is None:
+            lines.append(
+                "The bridge could not say whether it predates HEAD"
+                + (f": {predates_reason}." if predates_reason else ".")
+            )
+
+    readings = (console_vs_disk, stack_vs_disk)
+    flags = (loaded_dirty, disk_dirty, predates)
+    # HQ's second message on finding 2: a difference that WAS read is never
+    # hidden by a reading that was not, and the reverse. `complete` carries
+    # the second fact on its own, so the page can say both.
+    complete = None not in readings and None not in flags
+    if False in readings or True in flags:
+        agree = False
+    elif not complete:
+        agree = None
+    else:
+        agree = True
+
+    if agree is True:
+        lines.insert(
+            0,
+            f"All three agree: the console, the Stack and the disk are on {_short(disk_c)}.",
+        )
+
+    version = hb.get("version") if hb_ok else None
+    version = str(version) if isinstance(version, (str, int, float)) else None
+    if version is not None and not _VERSION_TEXT.fullmatch(version):
+        version = None
+    service_start = _parse_ts(hb.get("service_start_time")) if hb_ok else None
+    return {
+        "source": (
+            "the console process (its commit read once at start), the bridge heartbeat "
+            "(no auth), and git HEAD of the console's repository"
+        ),
+        "agree": agree,
+        "complete": complete,
+        "verdict": lines,
+        "console": {
+            "commit": _short(console_c),
+            "dirty_at_load": loaded_dirty,
+            "process_started": _stack_moment(loaded.get("process_started_at")),
+            "process_started_reason": loaded.get("process_started_reason"),
+            "code_loaded": _stack_moment(loaded.get("code_loaded_at")),
+        },
+        "stack": {
+            "reachable": hb_ok,
+            "commit": _short(stack_c),
+            "version": version,
+            "service_started": _stack_moment(service_start),
+            "served_predates_head": predates,
+            "served_predates_head_reason": predates_reason,
+            "heartbeat_age_seconds": hb.get("age_seconds") if hb_ok else None,
+        },
+        "disk": {
+            "commit": _short(disk_c),
+            "dirty": disk_dirty,
+            "reason": disk.get("reason"),
+        },
+        "not_covered": RUNNING_NOT_COVERED,
+        "age_seconds": disk.get("age_seconds"),
+    }
+
+
+# ── GOVERNANCE, READ-ONLY (version 2 console, 2026-12-02, piece D2) ─────────
+#
+# (a) Proposals waiting in each connector's queue, as METADATA ONLY: which
+# queue, how old, its status, the tool it names and the tool it targets, and
+# whether it is claim-bearing. Never a body, a title, a domain, an id, a seat
+# name or any other word a proposal file carries: each file is parsed here and
+# only the fields named in _PROPOSAL_FIELDS are looked at.
+#
+# WHY THIS READS THE FILES ITSELF, against gate_census's rule 1 ("never a
+# second source of truth"): the drain console's dispatcher
+# (bridge_core.cli._SubstrateOps) builds the grok queue from a context pinned
+# to the home folder at import (grok_bridge/__init__.py), so it does not follow
+# the Stack's root, and both list readers create the queue folder before
+# reading it. From a console process that is a read of the wrong folder in a
+# test and a write in any run. So the files are read here, under the Stack's
+# root, with the same discovery shape gate_census uses (any folder holding a
+# pending_writes/ is a queue) and the same field names the list readers use;
+# tests/test_dashboard_v2_build.py holds the counts equal to the openai drain's
+# own list on the same files. Nothing here creates a folder.
+#
+# (b) Standing policies from the Stack's own policy reader
+# (policies.PolicyRegistry over <root>/policies/policies.jsonl): id, title (the
+# reader's own _law_title, the first clause the doors print), the date the
+# policy was first set (owner's local date), and how many versions it has.
+#
+# (c) Alarms and gates (halts, honks, signals, the arrival gate) stay in the
+# panels that already show them; nothing here touches them.
+#
+# Nothing in this section acts, and nothing it returns can be used to act: no
+# proposal id, no file name, no path inside a queue.
+
+#: How long one governance reading is reused.
+#:   Who set it: the version 2 console build (D2), 2026-12-02.
+#:   Why: the page polls every 3 s and a queue held 123 proposals on
+#:     2026-08-28 (gate_census docstring); parsing every one each poll buys
+#:     nothing a person can see.
+#:   Measured from: that count; the heartbeat reader's own 20 s TTL beside it.
+#:   When reached: the next snapshot re-reads; the section's age_seconds says
+#:     how old the reading is.
+GOVERNANCE_TTL_SECONDS = 15.0
+
+#: How many waiting proposals one queue lists row by row.
+#:   Who set it: the version 2 console build (D2), 2026-12-02.
+#:   Why: the snapshot rides every 3 s poll; the counts, the oldest age and the
+#:     per-status numbers cover the whole queue whatever this is.
+#:   Measured from: the 123-proposal backlog of 2026-08-28 (gate_census
+#:     docstring): 25 rows shows the oldest fifth of a backlog that size.
+#:   When reached: the oldest rows are listed, and `rows_shown`,
+#:     `rows_truncated` and `pending` say how many were left out.
+GOVERNANCE_ROWS_PER_QUEUE = 25
+
+#: A proposal file larger than this is counted as unreadable, not parsed.
+#:   Who set it: the version 2 console build (D2), 2026-12-02.
+#:   Why: a queue file is one proposal; a huge one would be read on every
+#:     refresh.
+#:   Measured from: the proposal shape in bridge_core.pending_writes (a dict
+#:     of short fields plus the call's arguments); 1 MiB is far above it.
+#:   When reached: the file is not parsed and counts under `over_size_cap`
+#:     (beside `size_cap_bytes`), so the reply says the cap was reached.
+PROPOSAL_FILE_MAX_BYTES = 1024 * 1024
+
+_PROPOSAL_FIELDS = ("status", "timestamp", "tool", "commit_target")
+# The shapes and lengths a value read from a file must have before this page
+# repeats it (tool and target names 64, queue folder names 64, status words 32,
+# policy ids 120, the bridge's version text 32).
+#   Who set them: the version 2 console build (D1, D2), 2026-12-02, after HQ's
+#     review of D1 asked that no unbounded outside text reach the page.
+#   Why: these values come from files and the heartbeat, not from code.
+#   Measured from: the names the code writes: tool names are short snake_case
+#     (server.py), policy ids are pol_YYYYMMDD_ plus a 40-character slug
+#     (policies._SLUG_MAX_LEN), versions are like 2.0.0; each bound is well
+#     above those.
+#   When reached: the value is shown as "unrecognized" ("unrecognized queue",
+#     "unrecognized id") or, for the version, not shown.
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_QUEUE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_STATUS_WORD = re.compile(r"^[a-z][a-z_]{0,31}$")
+_POLICY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
+
+
+def _tool_word(value) -> str | None:
+    if value is None:
+        return None
+    return value if isinstance(value, str) and _TOOL_NAME.fullmatch(value) else "unrecognized"
+
+
+def _read_queue(pending_dir: Path, now: datetime) -> dict:
+    from .gate_census import _BOOKKEEPING_TOOLS
+
+    names = sorted(n for n in os.listdir(pending_dir) if n.endswith(".json"))
+    by_status: dict[str, int] = {}
+    unreadable = 0
+    over_cap = 0
+    waiting: list[dict] = []
+    for name in names:
+        path = pending_dir / name
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("not a regular proposal file")
+            if st.st_size > PROPOSAL_FILE_MAX_BYTES:
+                over_cap += 1
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+            unreadable += 1
+            continue
+        fields = {k: data.get(k) for k in _PROPOSAL_FIELDS}
+        del data  # nothing below may reach any other field
+        raw_status = fields["status"]
+        status = (
+            raw_status
+            if isinstance(raw_status, str) and _STATUS_WORD.fullmatch(raw_status)
+            else "unrecognized"
+        )
+        by_status[status] = by_status.get(status, 0) + 1
+        if status != "pending":
+            continue
+        filed = _parse_ts(fields["timestamp"]) if isinstance(fields["timestamp"], str) else None
+        age = (now - filed).total_seconds() if filed is not None else None
+        if age is not None and age < 0:
+            age = None  # a future stamp is a wrong clock, never "filed just now"
+        tool = _tool_word(fields["tool"])
+        waiting.append(
+            {
+                "status": status,
+                "age_seconds": round(age) if age is not None else None,
+                "filed_utc": (
+                    filed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+                    if filed is not None
+                    else None
+                ),
+                "tool": tool,
+                "target": _tool_word(fields["commit_target"]),
+                "claim_bearing": tool not in _BOOKKEEPING_TOOLS,
+            }
+        )
+    waiting.sort(key=lambda r: (r["age_seconds"] is None, -(r["age_seconds"] or 0)))
+    ages = [r["age_seconds"] for r in waiting if r["age_seconds"] is not None]
+    rows = waiting[:GOVERNANCE_ROWS_PER_QUEUE]
+    return {
+        "files": len(names),
+        "unreadable": unreadable,
+        "over_size_cap": over_cap,
+        "size_cap_bytes": PROPOSAL_FILE_MAX_BYTES,
+        "by_status": dict(sorted(by_status.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "pending": len(waiting),
+        "pending_claim_bearing": sum(1 for r in waiting if r["claim_bearing"]),
+        "oldest_pending_age_seconds": max(ages) if ages else None,
+        "rows": rows,
+        "rows_shown": len(rows),
+        "rows_truncated": len(waiting) > len(rows),
+    }
+
+
+def _read_proposal_queues(root: Path, now: datetime) -> dict:
+    try:
+        candidates = sorted(os.listdir(root)) if root.is_dir() else []
+    except OSError:
+        # Fixed words only: an OS error's text names the folder.
+        return {"status": "absent", "reason": "the Stack's root could not be listed"}
+    queues: list[dict] = []
+    for name in candidates:
+        pending_dir = root / name / "pending_writes"
+        if not pending_dir.is_dir():
+            continue
+        label = name if _QUEUE_NAME.fullmatch(name) else "unrecognized queue"
+        try:
+            entry = _read_queue(pending_dir, now)
+        except OSError:
+            # os.listdir raises on a locked folder (Path.glob would swallow it
+            # and read the queue as empty, the false-clean gate_census names).
+            queues.append(
+                {"queue": label, "status": "unmeasured", "reason": "the queue could not be listed"}
+            )
+            continue
+        queues.append({"queue": label, "status": "measured", **entry})
+    if not queues:
+        return {"status": "absent", "reason": "no proposal queues under the Stack's root"}
+    measured = [q for q in queues if q["status"] == "measured"]
+    return {
+        "status": "measured",
+        "queues": queues,
+        "total_pending": sum(q["pending"] for q in measured),
+        "total_claim_bearing": sum(q["pending_claim_bearing"] for q in measured),
+        "any_unmeasured": len(measured) != len(queues),
+    }
+
+
+def _read_policies(root: Path) -> dict:
+    from .policies import PolicyRegistry, _law_title, _local_date
+
+    path = root / "policies" / "policies.jsonl"
+    if not path.is_file():
+        return {"status": "absent", "reason": "no policy registry under the Stack's root"}
+    try:
+        records = PolicyRegistry(path).load_records()
+    except (OSError, UnicodeDecodeError):
+        return {"status": "absent", "reason": "the policy registry could not be read"}
+    first: dict[str, dict] = {}
+    latest: dict[str, dict] = {}
+    versions: dict[str, int] = {}
+    for rec in records:
+        pid = rec["policy_id"]
+        first.setdefault(pid, rec)
+        latest[pid] = rec
+        versions[pid] = versions.get(pid, 0) + 1
+    active = [pid for pid, rec in latest.items() if rec.get("status") == "active"]
+    active.sort(key=lambda pid: stamp_key(first[pid].get("timestamp")))
+    return {
+        "status": "measured",
+        "active": [
+            {
+                "id": pid if _POLICY_ID.fullmatch(str(pid)) else "unrecognized id",
+                "title": _law_title(latest[pid].get("statement")),
+                "set_date": _local_date(first[pid].get("timestamp")),
+                "versions": versions[pid],
+            }
+            for pid in active
+        ],
+        "active_count": len(active),
+        "retired_count": len(latest) - len(active),
+    }
+
+
+def read_governance() -> dict:
+    """The GOVERNANCE panel: proposal-queue metadata and standing policies."""
+    hit = _cache_get("governance", GOVERNANCE_TTL_SECONDS)
+    if hit is not None:
+        return hit[0]
+    with _single_flight("governance"):
+        hit = _cache_get("governance", GOVERNANCE_TTL_SECONDS)
+        if hit is not None:
+            return hit[0]
+        return _read_governance_uncached()
+
+
+def _read_governance_uncached() -> dict:
+    root = _sovereign_root()
+    result = {
+        "source": (
+            "proposal queues (<root>/*/pending_writes/*.json; status, time and tool "
+            "fields only) and the policy registry (<root>/policies/policies.jsonl)"
+        ),
+        "proposals": _read_proposal_queues(root, _now()),
+        "policies": _read_policies(root),
+        "age_seconds": 0.0,
+    }
+    _cache_put("governance", result)
+    return result
+
+
+# ── SEATS (version 2 console, 2026-12-02, piece D3) ─────────────────────────
+#
+# The seats the bridge knows, from its own store: the seat registry at
+# <root>/hq/seats/registry.json (bridge/seat_identity.py registry_path, the
+# owner's own switch). Per seat: its name, whether it is enabled, the scope
+# the seat path grants, and when it was last seen. Never a token, a capability id, a pid, an environment or anything else
+# a registry entry carries: only the fields named here are looked at.
+#
+# Read with the bridge's own hardening (seat_identity._read_registry_bytes and
+# load_registry), copied because the console cannot import the bridge: open
+# once with O_NONBLOCK (a FIFO there once hung the bridge), fstat the open
+# descriptor and require a regular file, read at most the cap plus one byte,
+# refuse a duplicate key (json is last-wins, and the dropped half could be a
+# disable), and bound the nesting depth. Any failure reads as absent, with a
+# plain reason, never as "no seats".
+#
+# `enabled` is True only for an explicit JSON true, as the bridge decides it.
+# `scope` is the seat path's scope: the bridge grants every seat
+# SEAT_SCOPES (seat_identity.py); the registry carries no per-seat scope. The
+# copy below is held to the bridge's by a test that parses that file.
+# `last_seen` is None for every seat: the bridge writes each seat request as a
+# seat-auth line to its own stderr log, not to a store, so there is no source
+# for it, and the section says so.
+#
+# The other store of grants, session_tokens.db (scoped passes from the arrival
+# flow), is deliberately not listed here (HQ's ruling on the open choice,
+# 2026-12-02: registry only).
+
+#: The scope the bridge's seat path grants every seat (bridge/seat_identity.py
+#: SEAT_SCOPES), copied; tests/test_dashboard_v2_build.py holds it equal.
+SEAT_SCOPES = ("read", "write")
+
+#: The largest registry file read.
+#:   Who set it: the bridge (seat_identity.REGISTRY_MAX_BYTES, 64 KiB: "a
+#:     hand-written file listing a handful of terminals"); copied here
+#:     by the version 2 console build (D3), 2026-12-02.
+#:   When reached: the section is absent with the reason "over the size cap".
+SEAT_REGISTRY_MAX_BYTES = 64 * 1024
+
+#: The deepest nesting a registry may have (seat_identity.REGISTRY_MAX_DEPTH,
+#: copied for the same reason; reached: absent, "could not be read").
+SEAT_REGISTRY_MAX_DEPTH = 12
+
+#: How many seats are listed.
+#:   Who set it: the version 2 console build (D3), 2026-12-02.
+#:   Why: the snapshot rides every 3 s poll; a registry is a handful of seats.
+#:   Measured from: the bridge's own description of the file (a handful of
+#:     terminals); 50 is far above it.
+#:   When reached: the first 50 by name are listed and `seats_truncated` and
+#:     `count` say how many there are.
+SEATS_LISTED_MAX = 50
+
+# The shape a seat name from the registry must have before this page repeats
+# it: the BRIDGE'S OWN rule for a seat name, seat_identity.SEAT_HEADER_VALUE_RE
+# (lowercase letters, digits and dashes, 3 to 64 characters), copied because
+# the console cannot import the bridge and held equal to it by a test that
+# reads the bridge's source. Who: the version 2 console build, D3, narrowed to
+# the bridge's rule on review round 1 (2026-12-02), because a wider shape let a
+# token-shaped name through. When reached: the name shows as "unrecognized seat
+# name". A seat's other free-text fields (substrate, kind) are not sent at all:
+# only name, enabled, scope and last seen are sent.
+_SEAT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
+
+SEATS_LAST_SEEN_NOTE = (
+    "last seen is not recorded: the bridge writes each seat request to its own "
+    "log, not to a store this console can read"
+)
+
+
+class _SeatRegistryRefused(ValueError):
+    """The registry file could not be read as a registry."""
+
+
+def _seat_registry_no_duplicates(pairs):
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise _SeatRegistryRefused("duplicate key")
+        seen.add(key)
+    return dict(pairs)
+
+
+def _seat_registry_depth_ok(value, budget: int) -> bool:
+    stack = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > budget:
+            return False
+        if isinstance(node, dict):
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, list):
+            stack.extend((v, depth + 1) for v in node)
+    return True
+
+
+def _read_seat_registry(path: Path) -> dict:
+    """The parsed registry, or raises _SeatRegistryRefused / OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _SeatRegistryRefused("not a regular file")
+        chunks: list[bytes] = []
+        remaining = SEAT_REGISTRY_MAX_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
+    if len(raw) > SEAT_REGISTRY_MAX_BYTES:
+        raise _SeatRegistryRefused("over the size cap")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_seat_registry_no_duplicates)
+    except (ValueError, RecursionError) as exc:
+        if isinstance(exc, _SeatRegistryRefused):
+            raise
+        raise _SeatRegistryRefused("not valid JSON") from None
+    if not isinstance(data, dict) or not _seat_registry_depth_ok(data, SEAT_REGISTRY_MAX_DEPTH):
+        raise _SeatRegistryRefused("not a registry")
+    if not isinstance(data.get("seats"), dict):
+        raise _SeatRegistryRefused("no seats table")
+    return data
+
+
+def read_seats() -> dict:
+    """The SEATS panel, from the bridge's seat registry. Never raises."""
+    path = _sovereign_root() / "hq" / "seats" / "registry.json"
+    base = {
+        "source": "the bridge's seat registry (<root>/hq/seats/registry.json)",
+        "age_seconds": _mtime_age(path),
+    }
+    if not os.path.lexists(path):
+        return {**base, "status": "absent", "reason": "no seat registry under the Stack's root"}
+    try:
+        data = _read_seat_registry(path)
+    except _SeatRegistryRefused as exc:
+        # Fixed words only (the refusals above), never the file's content.
+        return {**base, "status": "absent", "reason": f"the seat registry could not be read: {exc}"}
+    except OSError:
+        return {**base, "status": "absent", "reason": "the seat registry could not be read"}
+
+    rows: list[dict] = []
+    for name, entry in data["seats"].items():
+        entry = entry if isinstance(entry, dict) else {}
+        rows.append(
+            {
+                "name": name if _SEAT_NAME.fullmatch(name) else "unrecognized seat name",
+                "enabled": entry.get("enabled") is True,
+                "scope": list(SEAT_SCOPES),
+                "last_seen": None,
+            }
+        )
+    rows.sort(key=lambda r: r["name"])
+    listed = rows[:SEATS_LISTED_MAX]
+    return {
+        **base,
+        "status": "measured",
+        "seats": listed,
+        "count": len(rows),
+        "enabled_count": sum(1 for r in rows if r["enabled"]),
+        "seats_truncated": len(rows) > len(listed),
+        "last_seen_note": SEATS_LAST_SEEN_NOTE,
     }

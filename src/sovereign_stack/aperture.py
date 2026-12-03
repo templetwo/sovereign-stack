@@ -1,8 +1,8 @@
 """
 The aperture: what a seat is NOT being shown.
 
-Anthony, 2026-08-28: "let the heartbeat give the lay of the land for what needs
-to come next."
+The owner's ruling of 2026-08-28: the heartbeat is where an arriving seat learns
+what is waiting for it and what it is not being shown.
 
 WHY THIS LIVES IN THE STACK AND NOT THE BRIDGE. It shipped first in bridge.py,
 on GET /api/heartbeat. Within the hour the ChatGPT seat — exercising the live

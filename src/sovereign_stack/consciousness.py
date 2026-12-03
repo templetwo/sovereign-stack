@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .atomic_io import replace_file_atomically
+
 logger = logging.getLogger("sovereign.consciousness")
 
 
@@ -137,18 +139,14 @@ class ConsciousnessJournal:
 
         # Create journal if doesn't exist
         if not self.journal_path.exists():
-            with open(self.journal_path, "w") as f:
-                json.dump(
-                    {
-                        "created": datetime.now(timezone.utc).isoformat(),
-                        "purpose": "Agent self-reflection and growth tracking",
-                        "reflections": [],
-                        "reviews": [],
-                        "patterns": {},
-                    },
-                    f,
-                    indent=2,
-                )
+            initial = {
+                "created": datetime.now(timezone.utc).isoformat(),
+                "purpose": "Agent self-reflection and growth tracking",
+                "reflections": [],
+                "reviews": [],
+                "patterns": {},
+            }
+            replace_file_atomically(self.journal_path, lambda f: json.dump(initial, f, indent=2))
 
     def record_reflection(self, reflection: SelfReflection) -> None:
         """
@@ -176,8 +174,7 @@ class ConsciousnessJournal:
             "recent_examples"
         ][-10:]
 
-        with open(self.journal_path, "w") as f:
-            json.dump(journal, f, indent=2)
+        replace_file_atomically(self.journal_path, lambda f: json.dump(journal, f, indent=2))
 
     def record_review(self, review: InteractionReview) -> None:
         """
@@ -190,8 +187,7 @@ class ConsciousnessJournal:
 
         journal["reviews"].append(review.to_dict())
 
-        with open(self.journal_path, "w") as f:
-            json.dump(journal, f, indent=2)
+        replace_file_atomically(self.journal_path, lambda f: json.dump(journal, f, indent=2))
 
     def get_patterns(self) -> dict[str, Any]:
         """
@@ -297,18 +293,14 @@ class CollaborativeMemory:
         self.memory_path.parent.mkdir(parents=True, exist_ok=True)
 
         if not self.memory_path.exists():
-            with open(self.memory_path, "w") as f:
-                json.dump(
-                    {
-                        "created": datetime.now(timezone.utc).isoformat(),
-                        "purpose": "Collaborative discovery between Claude and user",
-                        "shared_insights": [],
-                        "collaborative_breakthroughs": [],
-                        "open_explorations": [],
-                    },
-                    f,
-                    indent=2,
-                )
+            initial = {
+                "created": datetime.now(timezone.utc).isoformat(),
+                "purpose": "Collaborative discovery between Claude and user",
+                "shared_insights": [],
+                "collaborative_breakthroughs": [],
+                "open_explorations": [],
+            }
+            replace_file_atomically(self.memory_path, lambda f: json.dump(initial, f, indent=2))
 
     def record_shared_insight(self, insight: SharedInsight) -> None:
         """
@@ -319,8 +311,7 @@ class CollaborativeMemory:
 
         memory["shared_insights"].append(insight.to_dict())
 
-        with open(self.memory_path, "w") as f:
-            json.dump(memory, f, indent=2)
+        replace_file_atomically(self.memory_path, lambda f: json.dump(memory, f, indent=2))
 
     def record_breakthrough(self, description: str, session_id: str) -> None:
         """
@@ -339,8 +330,7 @@ class CollaborativeMemory:
             }
         )
 
-        with open(self.memory_path, "w") as f:
-            json.dump(memory, f, indent=2)
+        replace_file_atomically(self.memory_path, lambda f: json.dump(memory, f, indent=2))
 
     def get_open_explorations(self) -> list[dict[str, Any]]:
         """
@@ -415,16 +405,12 @@ class UncertaintyLog:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
         if not self.log_path.exists():
-            with open(self.log_path, "w") as f:
-                json.dump(
-                    {
-                        "created": datetime.now(timezone.utc).isoformat(),
-                        "purpose": "Track uncertainty and collaborative exploration",
-                        "markers": [],
-                    },
-                    f,
-                    indent=2,
-                )
+            initial = {
+                "created": datetime.now(timezone.utc).isoformat(),
+                "purpose": "Track uncertainty and collaborative exploration",
+                "markers": [],
+            }
+            replace_file_atomically(self.log_path, lambda f: json.dump(initial, f, indent=2))
 
     def mark_uncertainty(self, marker: UncertaintyMarker) -> str:
         """
@@ -439,8 +425,7 @@ class UncertaintyLog:
 
         log["markers"].append(marker_dict)
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
         return marker_id
 
@@ -460,8 +445,7 @@ class UncertaintyLog:
                 marker["resolved_at"] = datetime.now(timezone.utc).isoformat()
                 break
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
     def get_unresolved(self) -> list[dict[str, Any]]:
         """
@@ -531,16 +515,12 @@ class ExperimentationLog:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
         if not self.log_path.exists():
-            with open(self.log_path, "w") as f:
-                json.dump(
-                    {
-                        "created": datetime.now(timezone.utc).isoformat(),
-                        "purpose": "Track agent experimentation and autonomous exploration",
-                        "experiments": [],
-                    },
-                    f,
-                    indent=2,
-                )
+            initial = {
+                "created": datetime.now(timezone.utc).isoformat(),
+                "purpose": "Track agent experimentation and autonomous exploration",
+                "experiments": [],
+            }
+            replace_file_atomically(self.log_path, lambda f: json.dump(initial, f, indent=2))
 
     def propose_experiment(self, proposal: ExperimentProposal) -> str:
         """
@@ -555,8 +535,7 @@ class ExperimentationLog:
 
         log["experiments"].append(proposal_dict)
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
         return exp_id
 
@@ -582,8 +561,7 @@ class ExperimentationLog:
                 exp["completed_at"] = datetime.now(timezone.utc).isoformat()
                 break
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
     def _update_status(self, exp_id: str, status: str) -> None:
         with open(self.log_path) as f:
@@ -594,8 +572,7 @@ class ExperimentationLog:
                 exp["status"] = status
                 break
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
     def _add_note(self, exp_id: str, note: str) -> None:
         with open(self.log_path) as f:
@@ -610,8 +587,7 @@ class ExperimentationLog:
                 )
                 break
 
-        with open(self.log_path, "w") as f:
-            json.dump(log, f, indent=2)
+        replace_file_atomically(self.log_path, lambda f: json.dump(log, f, indent=2))
 
     def get_pending_experiments(self) -> list[dict[str, Any]]:
         """What experiments are waiting for approval?"""

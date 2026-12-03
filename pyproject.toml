@@ -1,9 +1,9 @@
 [project]
 name = "sovereign-stack"
-version = "1.23.0"
-description = "MCP server for AI memory, governance, reflection daemons, consciousness continuity and progressive boot (arrive/arrive_lineage). Runtime-reflexive. 100% local. Token-gated SSE surface. Cross-substrate bridges for ChatGPT and Grok. The live tool count is in stack_manifest.json, generated from the registry."
+version = "2.0.2"
+description = "MCP server for AI memory, governance, reflection daemons, consciousness continuity and progressive boot (arrive/arrive_lineage). Runtime-reflexive. 100% local. Token-gated SSE surface. Cross-substrate bridges for ChatGPT and Grok, and the HTTP bridge in bridge/. Source-available under PolyForm-Noncommercial-1.0.0. The live tool count is in stack_manifest.json, generated from the registry."
 readme = "README.md"
-license = {file = "LICENSE"}
+license = {text = "PolyForm-Noncommercial-1.0.0"}
 authors = [
     {name = "Anthony J. Vasquez Sr.", email = "templetwo@proton.me"}
 ]
@@ -36,10 +36,11 @@ dependencies = [
     "click>=8.0",
     "httpx>=0.24.0",
     "anthropic>=0.100",
-    # fastapi is imported by ~/sovereign-bridge/bridge.py, which is NOT part of
-    # this package — but com.templetwo.sovereign-bridge.plist runs it with THIS
-    # venv's interpreter (/Users/tony_studio/sovereign-stack/venv/bin/python3).
-    # This venv is therefore the bridge's runtime, and a runtime manifest must
+    # fastapi is imported by bridge/bridge.py (in this repository since the
+    # one-repository build of 2026-12-01; before that a separate repository),
+    # which is NOT part of the installed package, but the owner's launchd job
+    # com.templetwo.sovereign-bridge runs it with THIS repository's venv
+    # interpreter. This venv is therefore the bridge's runtime, and a runtime manifest must
     # carry what its processes import. Nothing declared fastapi before, so
     # `pip show fastapi` reported an empty Required-by and a clean rebuild
     # (`pip install -e ".[dev]"`) produced a venv where the bridge dies at
@@ -62,6 +63,18 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "ruff==0.14.2",
+]
+# The bridge (bridge/, joined 2026-12-01): its runtime requirements, copied
+# from bridge/requirements.txt (that file stays the bridge's own record of
+# why each is needed). fastapi is also a core dependency above, for the
+# reason written there. `pip install -e ".[dev,bridge]"` gives both suites
+# everything they import.
+bridge = [
+    "fastapi>=0.110,<1.0",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "pydantic>=2.0",
+    "mcp>=1.0,<2.0",
 ]
 
 [project.scripts]

@@ -32,11 +32,19 @@ logger = logging.getLogger(__name__)
 
 # ── Ring definitions ──────────────────────────────────────────────────────────
 # Base scope is the canonical ring system in bridge_core.rings — the same for
-# every external substrate reaching in. The OpenAI bridge adds no substrate-
-# specific extensions, so its rings ARE the canonical sets. Do not redefine
-# locally; unifying here is what ended the grok/openai drift (33/31, 11/10).
-from bridge_core.rings import CANONICAL_RING_1 as RING_1_TOOLS  # noqa: E402
+# every external substrate reaching in. Do not redefine the base locally;
+# unifying here is what ended the grok/openai drift (33/31, 11/10).
+#
+# ONE EXTENSION, the owner's ruling R15 A (2026-12-01): the heartbeat, so this
+# seat can reach the knock. It is added here and on the Grok door's own Ring 1
+# (grok_bridge.rings), NOT to CANONICAL_RING_1, because the canonical set is
+# also the Antigravity door's, and the ruling names only these two doors. The
+# heartbeat is read-only, has no side effects and carries no credential (the
+# Claude connector classifies it base tier for the same reasons).
+from bridge_core.rings import CANONICAL_RING_1 as _CANONICAL_RING_1  # noqa: E402
 from bridge_core.rings import CANONICAL_RING_2 as RING_2_TOOLS  # noqa: E402
+
+RING_1_TOOLS: frozenset[str] = _CANONICAL_RING_1 | frozenset({"heartbeat"})
 
 
 # Ring 3 is implicit: anything not in Ring 1 or Ring 2

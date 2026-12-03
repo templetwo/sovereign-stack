@@ -42,6 +42,8 @@ from pathlib import Path
 from mcp.types import Tool
 
 from . import provenance as prov
+from .authorship import no_author_fields
+from .record_lock import append_only_ledger
 
 _FULL_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -274,7 +276,12 @@ def inspect_claim(
         return {"claim_id": ref, "found": False, "integrity": "unknown", "error": str(exc)}
 
     full_id = prov.derive_claim_id(entry)
-    fold = prov.fold_supersessions(prov.load_supersessions(ledger))
+    # The new reader (record honesty, 2026-12-01): same records as
+    # load_supersessions, plus the ledger's condition, and no raise on a
+    # ledger that is not UTF-8.
+    ledger_read = prov.read_supersession_ledger(ledger)
+    fold = prov.fold_supersessions(ledger_read.records)
+    ledger_condition = _ledger_condition(ledger_read, entry)
 
     # Protected-source gate (spec §5.4): inspect_claim returns the FULL
     # entry body, so it is a full-content surface — its `entry` must be
@@ -296,11 +303,21 @@ def inspect_claim(
         "receipts": _receipt_views(entry, root, verify_receipts),
     }
 
+    # A PARTIAL LEDGER (record honesty, HQ 2026-12-01): a positive finding
+    # from a readable record stands; a negative one ("not replaced", "no
+    # predecessors", "ledger and breadcrumb agree") cannot be asserted, so
+    # those fields carry the one value `undetermined` (with the reason).
+    # The breadcrumb comparison is undetermined either way: a divergence may
+    # be a lost line. Fields that do not depend on the ledger are untouched.
+    undetermined = ledger_condition["undetermined"] if ledger_condition else None
+
     record = fold.get(full_id)
     if record is not None:
         report["superseded_by"] = record.get("successor_id")
         if record.get("carry_forward_summary"):
             report["carry_forward_summary"] = record["carry_forward_summary"]
+    elif undetermined:
+        report["superseded_by"] = undetermined
 
     predecessors = [
         pid
@@ -309,10 +326,56 @@ def inspect_claim(
     ]
     if predecessors:
         report["supersedes"] = predecessors
+    elif undetermined:
+        report["supersedes"] = undetermined
 
     report["lineage"] = prov.walk_lineage(full_id, fold, root)
-    report["ledger_vs_breadcrumb"] = _ledger_vs_breadcrumb(entry, full_id, fold)
+    report["ledger_vs_breadcrumb"] = (
+        undetermined if undetermined else _ledger_vs_breadcrumb(entry, full_id, fold)
+    )
+    if ledger_condition is not None:
+        # Only when damaged, or missing while this claim carries the sign;
+        # absent, the report is as before (pure JSON, no text form). The
+        # lineage rows above come from readable records; whether the chain
+        # is complete is what this field says cannot be known.
+        report["supersession_ledger"] = ledger_condition
     return report
+
+
+def _has_breadcrumb(entry: dict) -> bool:
+    crumbs = entry.get("supersedes")
+    return isinstance(crumbs, list) and any(isinstance(c, str) and c for c in crumbs)
+
+
+def _ledger_condition(ledger_read, entry: dict) -> dict | None:
+    """{state, unreadable_lines, note} when the ledger is damaged, or missing
+    while the claim in hand carries record_insight's `supersedes` breadcrumb
+    (the same sign memory.finalize_read uses); else None."""
+    from sovereign_stack.memory import supersession_ledger_note
+
+    if ledger_read.damaged:
+        lines = None if ledger_read.read_error is not None else ledger_read.unreadable_lines
+        marker = {
+            "_supersession_ledger_state": "damaged",
+            "_supersession_ledger_unreadable_lines": lines,
+        }
+    elif not ledger_read.present and _has_breadcrumb(entry):
+        lines = None
+        marker = {"_supersession_ledger_state": "missing"}
+    else:
+        return None
+    if marker["_supersession_ledger_state"] == "missing":
+        reason = "the replaced-by ledger is missing"
+    elif lines is None:
+        reason = "the replaced-by ledger could not be opened"
+    else:
+        reason = f"the replaced-by ledger has {lines} unreadable line{'' if lines == 1 else 's'}"
+    return {
+        "state": marker["_supersession_ledger_state"],
+        "unreadable_lines": lines,
+        "note": supersession_ledger_note([marker]),
+        "undetermined": f"undetermined ({reason})",
+    }
 
 
 # ── supersede_insight ────────────────────────────────────────────────────────
@@ -387,8 +450,13 @@ def supersede_insight(
         AmbiguousClaimError): any guard or resolution failure.
     """
     root, ledger = _live_paths(chronicle_root, ledger_path)
-    fold = prov.fold_supersessions(prov.load_supersessions(ledger))
 
+    # The fold, the guards and the append are one critical section across
+    # processes: they run under the ledger's write lock (record_lock), so no
+    # other process can link the same predecessor between this guard and this
+    # append. The checks that read only the entries (do the ids resolve, is the
+    # carry-forward present) run before the lock, in the order they always ran,
+    # so a refused call never waits on another process and never makes a lock.
     if action == "link":
         if not isinstance(successor_id, str) or not successor_id.strip():
             raise prov.SupersessionError("link requires successor_id (the superseding claim)")
@@ -397,51 +465,64 @@ def supersede_insight(
         )
         _successor, succ_full = _resolve_with_verified_integrity(successor_id, root, "successor_id")
         prov.validate_carry_forward([pred_full], carry_forward_summary)
-        prov.check_supersession_guards(pred_full, succ_full, fold)
-        record = prov.build_supersession_record(
-            action="supersede",
-            superseded_id=pred_full,
-            successor_id=succ_full,
-            carry_forward_summary=carry_forward_summary,
-            reason=reason,
-            by=by,
-            predecessor=predecessor,
-        )
-        return prov.append_supersession(ledger, record)
+        with append_only_ledger(ledger):
+            fold = prov.fold_supersessions(prov.load_supersessions(ledger))
+            prov.check_supersession_guards(pred_full, succ_full, fold)
+            record = prov.build_supersession_record(
+                action="supersede",
+                superseded_id=pred_full,
+                successor_id=succ_full,
+                carry_forward_summary=carry_forward_summary,
+                reason=reason,
+                by=by,
+                predecessor=predecessor,
+            )
+            # Version 2, Task 11: a `by` that names nobody stays as given, and the
+            # ledger record says plainly that no author was given.
+            record.update(no_author_fields(by))
+            return prov.append_supersession(ledger, record)
 
     if action == "revoke":
         normalized = (predecessor_id or "").strip().lower()
         if not _FULL_ID_RE.match(normalized):
             hint = ""
-            candidates = [pid for pid in fold if pid.startswith(normalized)] if normalized else []
-            if len(candidates) == 1:
-                hint = f" — did you mean {candidates[0]}?"
+            if normalized:
+                fold = prov.fold_supersessions(prov.load_supersessions(ledger))
+                candidates = [pid for pid in fold if pid.startswith(normalized)]
+                if len(candidates) == 1:
+                    hint = f" — did you mean {candidates[0]}?"
             raise prov.SupersessionError(
                 f"revoke requires the full 64-hex predecessor id, got {predecessor_id!r}{hint}"
             )
-        existing = fold.get(normalized)
-        if existing is None:
-            raise prov.SupersessionError(
-                f"nothing to revoke: no effective supersession covers {prov.display_id(normalized)}"
+        with append_only_ledger(ledger):
+            fold = prov.fold_supersessions(prov.load_supersessions(ledger))
+            existing = fold.get(normalized)
+            if existing is None:
+                raise prov.SupersessionError(
+                    "nothing to revoke: no effective supersession covers "
+                    f"{prov.display_id(normalized)}"
+                )
+            try:
+                predecessor, _file, _location = prov.resolve_claim(normalized, root)
+            except prov.ProvenanceError:
+                # Dangling predecessor — revoke must still work (cleanup
+                # path); reuse the locator hints from the record we revoke.
+                predecessor = {
+                    "domain": existing.get("predecessor_domain", ""),
+                    "timestamp": existing.get("predecessor_timestamp", ""),
+                    "content": existing.get("predecessor_preview", ""),
+                }
+            record = prov.build_supersession_record(
+                action="revoke",
+                superseded_id=normalized,
+                reason=reason,
+                by=by,
+                predecessor=predecessor,
             )
-        try:
-            predecessor, _file, _location = prov.resolve_claim(normalized, root)
-        except prov.ProvenanceError:
-            # Dangling predecessor — revoke must still work (cleanup
-            # path); reuse the locator hints from the record we revoke.
-            predecessor = {
-                "domain": existing.get("predecessor_domain", ""),
-                "timestamp": existing.get("predecessor_timestamp", ""),
-                "content": existing.get("predecessor_preview", ""),
-            }
-        record = prov.build_supersession_record(
-            action="revoke",
-            superseded_id=normalized,
-            reason=reason,
-            by=by,
-            predecessor=predecessor,
-        )
-        return prov.append_supersession(ledger, record)
+            # Version 2, Task 11: a `by` that names nobody stays as given, and the
+            # ledger record says plainly that no author was given.
+            record.update(no_author_fields(by))
+            return prov.append_supersession(ledger, record)
 
     raise prov.SupersessionError(f"invalid action {action!r} (valid: 'link', 'revoke')")
 

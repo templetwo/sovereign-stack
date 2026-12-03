@@ -10,21 +10,34 @@ making any tool calls.
 import json
 from pathlib import Path
 
+from sovereign_stack.owner import read_owner
+from sovereign_stack.provenance import default_sovereign_root
+
 from .interceptor import RING_1_TOOLS, RING_2_TOOLS
 
-POLICY_PATH = Path.home() / ".sovereign" / "openai_bridge" / "openai_bridge_policy.yaml"
-RING_DEF_PATH = Path.home() / ".sovereign" / "openai_bridge" / "ring_definition.yaml"
+# Under the Stack's root (SOVEREIGN_ROOT, else ~/.sovereign), resolved at import
+# (paths-follow-the-root build, 2026-12-02).
+POLICY_PATH = default_sovereign_root() / "openai_bridge" / "openai_bridge_policy.yaml"
+RING_DEF_PATH = default_sovereign_root() / "openai_bridge" / "ring_definition.yaml"
 
 LIVE_COMMIT_ENABLED: bool = True
 
+# The owner and house as these texts name them, read once at import (the
+# owner-everywhere build, 2026-12-01; sovereign_stack.owner).
+_OWNER = read_owner()
+
 MANIFEST = {
-    "name": "Temple of Two — Sovereign Stack OpenAI Bridge",
+    "name": (
+        f"{_OWNER.house_short()} — Sovereign Stack OpenAI Bridge"
+        if _OWNER.house_short()
+        else "Sovereign Stack OpenAI Bridge"
+    ),
     "version": "0.1.0",
     "phase": 4,
     "description": (
         "Governed membrane between OpenAI instances and the Sovereign Stack. "
         "Ring 1 tools may be called freely. Ring 2 tools create pending proposals "
-        "requiring Anthony's approval before any Stack write occurs. "
+        f"requiring {_OWNER.whose()} approval before any Stack write occurs. "
         "Ring 3 tools are never registered here."
     ),
     "endpoint": "/openai/sse",

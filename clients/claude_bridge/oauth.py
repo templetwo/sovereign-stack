@@ -75,8 +75,11 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 import httpx
 from bridge_core import register_token_validator
+from sovereign_stack.owner import read_owner
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +263,7 @@ async def _bridge_approval_confirm(aid: str) -> dict | None:
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-_CLAUDE_DIR = Path.home() / ".sovereign" / "claude_bridge"
+_CLAUDE_DIR = default_sovereign_root() / "claude_bridge"
 _OAUTH_DIR = _CLAUDE_DIR / "oauth"
 _CODES_DIR = _OAUTH_DIR / "codes"
 _TOKENS_DIR = _OAUTH_DIR / "tokens"
@@ -450,6 +453,7 @@ def _delete_code(code: str) -> None:
 # bridge; this is just "what the GET render promised", never authoritative
 # for whether a human tapped anything.
 
+
 def _approval_path(aid: str) -> Path | None:
     """None only for an empty aid. The filename is sha256(aid), NOT aid
     itself — the build-spec never pins the bridge's approval_id charset, and
@@ -597,12 +601,132 @@ def _prune_expired(limit: int = 500) -> None:
                 path.unlink(missing_ok=True)
 
 
-def _mint_token_pair(client_id: str, scope: str, audience: str, family_id: str) -> dict:
-    """Mint a short-lived access token + rotating refresh token for one family."""
+# ── The owner's tap, carried by the family (R6, 2026-12-02) ─────────────────
+# The one standing record of the owner's own tap on this connector is the token
+# family a tapped authorize produced. Before 2026-12-02 the records did not say
+# HOW a family was approved, and rotation keeps a family alive indefinitely, so
+# a family authorized in the passphrase era (before 2026-07-23) looked the same
+# as a tapped one. From now on the authorize POST writes this stamp ONLY on its
+# {approved: true} branch, the code exchange carries it into the family, and
+# every refresh rotation carries it forward. A family without it is treated as
+# never approved by a tap. It is never set anywhere else.
+OWNER_TAP_FIELD = "owner_tap_confirmed_at"
+
+
+def family_owner_tapped(record: dict | None) -> bool:
+    """True iff this live token record carries the owner's-tap stamp.
+
+    Call it only on a record load_valid_access returned: that record is
+    already in force (not run out, not revoked, right audience), so the stamp
+    on it is an approval still in force for this family on this connector.
+    A missing, empty or unparseable stamp reads False (fail closed)."""
+    if not isinstance(record, dict):
+        return False
+    value = record.get(OWNER_TAP_FIELD)
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+# ── The seats the owner approved on a connection (R6 as ruled by HQ, 2026-12-02)
+# His ruling drops the tap for SEATS he has already approved. On a marked
+# family (above), a seat name is remembered only after his own tap approved a
+# full-door call under that exact name on that family (mcp_native, after the
+# step-up elevation went active). Names are kept on the family's live records,
+# so they ride every refresh like the mark, die with a revoked family (access
+# records deleted, refresh tombstoned) and are gone when it runs out (a new
+# authorize is a new family with none). Compared EXACTLY, no strip, no case
+# folding. A placeholder or empty name is never remembered.
+#
+# No limit on how many names one family may hold, on purpose: every entry is
+# written only after a confirmed owner tap naming it, so the list can grow
+# only as fast as he taps, and each tap is his decision. Nothing else adds one.
+OWNER_SEATS_FIELD = "owner_tapped_seats"
+
+
+def rememberable_seat(name) -> bool:
+    """A name that may be remembered: a non-empty string that is not one of
+    the house's placeholder readers ("unknown", "test", ...). Placeholders are
+    detected the way the handoff ledger detects them; the name itself is then
+    kept and compared exactly as sent."""
+    if not isinstance(name, str) or not name:
+        return False
+    try:
+        from sovereign_stack.witness import is_placeholder_reader
+    except Exception:  # noqa: BLE001 - no reader rule, nothing is remembered
+        return False
+    return not is_placeholder_reader(name)
+
+
+def family_seats(record: dict | None) -> tuple[str, ...]:
+    """The seat names remembered on this live record, only when the record
+    also carries the owner's-tap mark; malformed entries are skipped."""
+    if not family_owner_tapped(record):
+        return ()
+    seats = record.get(OWNER_SEATS_FIELD)
+    if not isinstance(seats, list):
+        return ()
+    return tuple(s for s in seats if rememberable_seat(s))
+
+
+def remember_family_seat(family_id: str, name: str) -> int:
+    """Remember `name` on every live, marked record of `family_id`. Returns
+    the number of records written (0 when the name may not be remembered or
+    the family has no live marked record). Called only after the owner's tap
+    for a full-door call under this exact name was confirmed."""
+    if not family_id or not rememberable_seat(name):
+        return 0
+    written = 0
+    for kind, directory in (("access", _TOKENS_DIR), ("refresh", _REFRESH_DIR)):
+        for path in directory.glob("*.json"):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if data.get("family_id") != family_id or not family_owner_tapped(data):
+                continue
+            if _expired(data) or (kind == "refresh" and data.get("status") != "active"):
+                continue
+            seats = data.get(OWNER_SEATS_FIELD)
+            seats = list(seats) if isinstance(seats, list) else []
+            if name in seats:
+                continue
+            seats.append(name)
+            data[OWNER_SEATS_FIELD] = seats
+            _write_secure(path, json.dumps(data, indent=2))
+            written += 1
+    return written
+
+
+def _mint_token_pair(
+    client_id: str,
+    scope: str,
+    audience: str,
+    family_id: str,
+    owner_tap_confirmed_at: str | None = None,
+    owner_tapped_seats: list[str] | None = None,
+) -> dict:
+    """Mint a short-lived access token + rotating refresh token for one family.
+
+    `owner_tap_confirmed_at` is the owner's-tap stamp (OWNER_TAP_FIELD): passed
+    by the code exchange from a code minted after a confirmed tap, and by a
+    refresh rotation from the refresh record it retires. Absent, the records
+    carry no stamp, exactly as before. `owner_tapped_seats` (OWNER_SEATS_FIELD)
+    is passed only by a refresh rotation of a marked family, carrying forward
+    the names already remembered on it."""
     _prune_expired()
     now = _now()
     access_token = secrets.token_hex(32)
     refresh_token = "cbr_" + secrets.token_urlsafe(32)
+    tap = {OWNER_TAP_FIELD: owner_tap_confirmed_at} if owner_tap_confirmed_at else {}
+    if owner_tap_confirmed_at and owner_tapped_seats:
+        kept = [s for s in owner_tapped_seats if rememberable_seat(s)]
+        if kept:
+            tap[OWNER_SEATS_FIELD] = kept
 
     _save_record(
         "access",
@@ -616,6 +740,7 @@ def _mint_token_pair(client_id: str, scope: str, audience: str, family_id: str) 
             "family_id": family_id,
             "issued_at": now.isoformat(),
             "expires_at": (now + timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS)).isoformat(),
+            **tap,
         },
     )
     _save_record(
@@ -631,6 +756,7 @@ def _mint_token_pair(client_id: str, scope: str, audience: str, family_id: str) 
             "status": "active",
             "issued_at": now.isoformat(),
             "expires_at": (now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)).isoformat(),
+            **tap,
         },
     )
     return {
@@ -1102,6 +1228,9 @@ def _render_waiting_page(
     safe_resource = _esc(resource)
     safe_deny_url = _esc(deny_url)
     safe_status_url = _esc(status_url)
+    owner = read_owner()  # sovereign_stack.owner (owner-everywhere build, 2026-12-01)
+    safe_owner_whose = _esc_text(owner.whose())
+    safe_owner_possessive = _esc_text(owner.possessive)
     notify_note = (
         ""
         if notification_sent
@@ -1142,7 +1271,7 @@ code {{ background: #ececec; padding: 0.15em 0.45em; border-radius: 4px;
      data-status-url="{safe_status_url}">
 <h1>Check your phone</h1>
 <p>A Claude MCP connector is requesting access to the Sovereign Stack.
-Only Anthony's tap on his phone can approve it.</p>
+Only {safe_owner_whose} tap on {safe_owner_possessive} phone can approve it.</p>
 <div class="tapcode" id="tapcode">{safe_code}</div>
 <p class="muted">Match this code to the one on your phone before tapping Approve.</p>
 <div class="spinner" id="spinner"></div>
@@ -1327,6 +1456,10 @@ async def _authorize_post(receive, send) -> None:
         "audience": bound_audience,
         "issued_at": _now().isoformat(),
         "substrate": SUBSTRATE,
+        # Reached only through the {approved: true} branch above: the owner's
+        # own tap, confirmed by the bridge's atomic flip. Carried into the
+        # family at the code exchange (R6, 2026-12-02; see OWNER_TAP_FIELD).
+        OWNER_TAP_FIELD: _now().isoformat(),
     }
     _save_code(code, code_data)
     logger.info(
@@ -1493,6 +1626,7 @@ async def _token_authorization_code(form: dict, send) -> None:
         scope=code_data.get("scope") or DEFAULT_SCOPE,
         audience=audience,
         family_id=family_id,
+        owner_tap_confirmed_at=code_data.get(OWNER_TAP_FIELD) or None,
     )
     logger.info(
         "OAuth: issued token pair for client=%s family=%s audience=%s",
@@ -1570,6 +1704,10 @@ async def _token_refresh(form: dict, send) -> None:
         scope=data.get("scope") or DEFAULT_SCOPE,
         audience=audience,
         family_id=data.get("family_id", ""),
+        # The family's tap stamp rides every rotation, or the approval would
+        # lapse an hour after it was given (R6, 2026-12-02).
+        owner_tap_confirmed_at=data.get(OWNER_TAP_FIELD) or None,
+        owner_tapped_seats=list(family_seats(data)) or None,
     )
     data["status"] = "rotated"
     data["rotated_at"] = _now().isoformat()
@@ -1646,6 +1784,14 @@ async def handle_protected_resource_metadata(scope, receive, send) -> None:
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+def _esc_text(s: str) -> str:
+    """HTML-escape a string for a TEXT node (not an attribute): &, < and >.
+    Quotes stay as they are, so an apostrophe in the owner's name reads as it
+    did when the name was written into the page (owner-everywhere build,
+    2026-12-01)."""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _esc(s: str) -> str:

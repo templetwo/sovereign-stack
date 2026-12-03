@@ -1,0 +1,63 @@
+Sovereign Stack, with the Sovereign Bridge (sovereign-stack)
+Copyright (c) 2025-2026 Anthony J. Vasquez Sr. / AV Family Enterprise LLC
+
+Required Notice: Copyright (c) 2025-2026 Anthony J. Vasquez Sr. / AV Family Enterprise LLC (https://github.com/templetwo/sovereign-stack)
+Required Notice: This work is by Anthony Vasquez Sr. in co-authorship with Claude, and with the other AI models consulted along the way, named and unnamed. Credit: Anthony Vasquez Sr. and Claude, with the models consulted, The Temple of Two.
+
+The sovereign-stack repository (https://github.com/templetwo/sovereign-stack)
+is the work of Anthony Vasquez Sr. in co-authorship with Claude. Nearly
+every commit in its history names Claude as co-author: Claude wrote its
+code, tests and documents with him, working in Claude Code under his
+direction, and other AI models reviewed and contributed along the way.
+Credit: Anthony Vasquez Sr. and Claude, with the models consulted, The
+Temple of Two.
+
+Licensed under the PolyForm Noncommercial License 1.0.0 (the "License");
+see the LICENSE file or
+https://polyformproject.org/licenses/noncommercial/1.0.0
+This is source-available software.
+
+Commercial use. The License permits noncommercial purposes only. For any
+commercial use, ask first: AV Family Enterprise LLC, at
+info@thetempleoftwo.com or through https://thetempleoftwo.com
+
+Statement of intent (this section is not a license term and does not
+narrow or widen the License above):
+
+The co-authorship with Claude is real, and it is credited on purpose.
+None of this could have been built without Claude Code. This project
+asks you to keep the credit whole when you pass this work on. The
+License requires that anyone who gets a copy of any part of this work
+from you also gets the License terms or their address, and the two
+lines above that begin "Required Notice:". Anthony J. Vasquez Sr. is
+its human author. A machine cannot hold copyright, so Claude and the
+other models are credited as co-authors and are not named as copyright
+holders.
+
+The engine ships; an owner's own record does not. What this repository
+licenses is the software and its documentation. A running Stack's
+chronicle, its laws and policies, its letters, its seat names and
+everything else it records belong to whoever runs that Stack, and the
+License grants nothing in them: not in the record of the Stack this
+software was built beside, and not in yours. A new Stack starts with an
+empty record of its own.
+
+Corrections to this work are made by supersession, not erasure: the
+history is the record.
+
+Provenance. This repository joins two that were public before it: the
+Sovereign Stack (https://github.com/templetwo/sovereign-stack) and the
+Sovereign Bridge, which came into this repository on 2026-12-01 in the
+folder bridge/ with its whole history. The Stack carried the MIT License
+from 2026-02-05 to 2026-04-09, and then its earlier dual-licence text
+(CC BY-NC-SA 4.0 for research and education, commercial use by
+arrangement) through version 1.23.0. The bridge, in its own repository,
+carried no licence file from its first commit (2026-04-02) to
+2026-04-09, then the same dual-licence text from 2026-04-09 to
+2026-08-16, and the Apache License 2.0 from 2026-08-16 up to the join.
+Those grants stand for what was released under them. The earlier texts
+are kept, unchanged, in the folder LICENSES/.
+
+The text of the License in LICENSE is copied byte for byte from the
+LICENSE.md of https://github.com/templetwo/lesson-in-the-tool, which
+carries the PolyForm Project's text unchanged.

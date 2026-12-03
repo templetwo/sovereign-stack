@@ -440,7 +440,9 @@ def _bridge_core_drain(d: _Drain, tmp_path: Path, monkeypatch):
 
     d.ctx = ctx
     d.propose = propose
-    d.commit = lambda pid, live=True: pw.commit_pending_write(ctx, pid, live=live)
+    d.commit = lambda pid, live=True: pw.commit_pending_write(
+        ctx, pid, live=live, committed_by="test-orderer"
+    )
     d.retry = lambda pid: pw.retry_pending_write(ctx, pid, actor="Anthony")
     d.stored = lambda pid: pw._load_proposal(ctx, pid)[0].to_dict()
     d.events = lambda pid: [e["event_type"] for e in read_audit_trail(ctx, proposal_id=pid)]
@@ -466,7 +468,9 @@ def _fork_drain(d: _Drain, request):
         return p.proposal_id
 
     d.propose = propose
-    d.commit = lambda pid, live=True: pw.commit_pending_write(pid, live=live)
+    d.commit = lambda pid, live=True: pw.commit_pending_write(
+        pid, live=live, committed_by="test-orderer"
+    )
     d.retry = lambda pid: pw.retry_pending_write(pid, actor="Anthony")
     d.stored = lambda pid: pw._load_proposal(pid)[0].to_dict()
     d.events = lambda pid: [e["event_type"] for e in read_audit_trail(proposal_id=pid)]
@@ -881,7 +885,7 @@ class TestTheConsoleSaysCommitFailed:
     def test_a_drain_refusal_is_not_announced_as_committed(self, fork_console, monkeypatch, name):
         _arm_the_screen(monkeypatch, fork_console.module, "self_model")
         pid = fork_console.propose("self_model", _SELF_MODEL_FOO)
-        result = fork_console.run(name, "commit", pid, "--live")
+        result = fork_console.run(name, "commit", pid, "--live", "--by", "test-orderer")
 
         assert result.exit_code == 1, result.output
         assert "COMMIT FAILED (LIVE)" in result.output
@@ -894,7 +898,7 @@ class TestTheConsoleSaysCommitFailed:
     def test_a_stack_refusal_is_not_announced_as_committed(self, fork_console, name):
         fork_console.reply = {"ok": False, "error": "unknown argument(s): foo; accepted: note"}
         pid = fork_console.propose("handoff", {**_HANDOFF, "foo": 1})
-        result = fork_console.run(name, "commit", pid, "--live")
+        result = fork_console.run(name, "commit", pid, "--live", "--by", "test-orderer")
 
         assert result.exit_code == 1, result.output
         assert "COMMIT FAILED (LIVE)" in result.output
@@ -906,7 +910,7 @@ class TestTheConsoleSaysCommitFailed:
     def test_a_commit_is_still_announced(self, fork_console, name):
         """Positive control: the banner the two refusals must not print."""
         pid = fork_console.propose("handoff", _HANDOFF)
-        result = fork_console.run(name, "commit", pid, "--live")
+        result = fork_console.run(name, "commit", pid, "--live", "--by", "test-orderer")
 
         assert result.exit_code == 0, result.output
         assert "COMMITTED (LIVE)" in result.output
@@ -916,7 +920,7 @@ class TestTheConsoleSaysCommitFailed:
     def test_the_dry_run_prints_the_refusal(self, fork_console, monkeypatch, name):
         _arm_the_screen(monkeypatch, fork_console.module, "self_model")
         pid = fork_console.propose("self_model", _SELF_MODEL_FOO)
-        result = fork_console.run(name, "commit", pid)
+        result = fork_console.run(name, "commit", pid, "--by", "test-orderer")
 
         assert result.exit_code == 0, result.output
         assert "would refuse: unknown argument(s): foo" in result.output
@@ -977,7 +981,7 @@ class TestTheAntigravityCompassKeysStayOutOfTheProposal:
         pw.approve_pending_write(ctx, pid, approved_by="Anthony")
 
         before = _state(drain)
-        committed = pw.commit_pending_write(ctx, pid, live=True)
+        committed = pw.commit_pending_write(ctx, pid, live=True, committed_by="test-orderer")
 
         assert committed.status == "committed", committed.commit_result
         assert _state(drain) != before, "the commit wrote nothing under the stack's tmp root"

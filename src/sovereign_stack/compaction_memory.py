@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .atomic_io import replace_file_atomically
+
 
 @dataclass
 class CompactionSummary:
@@ -73,8 +75,7 @@ class CompactionMemoryBuffer:
             "last_updated": datetime.now(timezone.utc).isoformat(),
         }
 
-        with open(self.buffer_file, "w") as f:
-            json.dump(data, f, indent=2)
+        replace_file_atomically(self.buffer_file, lambda f: json.dump(data, f, indent=2))
 
     def add_summary(
         self,

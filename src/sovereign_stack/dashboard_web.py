@@ -46,6 +46,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 from . import connectivity, dashboard, dashboard_readers, hq_panel, hq_push, nape_daemon
+from . import stack_time as stack_clock
+from .owner import read_owner
 from .signal_ledger import halt_signal_ids, heartbeat_field
 
 # ── Shared activity feed + background watcher ──────────────────────────────
@@ -69,6 +71,17 @@ _watcher_lock = threading.Lock()
 _SERVICE_P95: dict[str, deque[float]] = {
     ep.name: deque(maxlen=200) for ep in connectivity.ENDPOINTS if ep.health_url
 }
+
+
+def _insight_feed_message(tail: dict) -> str:
+    """The feed row for a new insight tail: dashboard.insight_feed_line, the
+    one builder the TUI uses too (a lived entry: time, layer, label only)."""
+    return dashboard.insight_feed_line(tail)
+
+
+def _thread_feed_message(tail: dict) -> str:
+    """The feed row for a new open-thread tail: dashboard.thread_feed_line."""
+    return dashboard.thread_feed_line(tail)
 
 
 def _p95(values: list[float]) -> float | None:
@@ -163,13 +176,13 @@ def _watcher_loop() -> None:
             ):
                 # §5.4: insight tails pass chronicle_root so protected records
                 # withhold their content before the 80-char feed slice.
+                # A lived entry arrives as its locator and becomes a row with
+                # time, layer, "lived entry" and label only (2026-12-01).
                 tail = dashboard.read_chronicle_tail(jsonl, root / "chronicle")
                 if tail:
-                    layer = tail.get("layer", "?")
-                    content = (tail.get("content") or "")[:80]
                     _GLOBAL_FEED.add(
                         dashboard.CAT_INSIGHT,
-                        f"[{layer}] {content}…",
+                        _insight_feed_message(tail),
                     )
 
             for jsonl in chronicle_index.diff(
@@ -181,8 +194,7 @@ def _watcher_loop() -> None:
             ):
                 tail = dashboard.read_chronicle_tail(jsonl)
                 if tail:
-                    q = (tail.get("question") or "")[:80]
-                    _GLOBAL_FEED.add(dashboard.CAT_THREAD, q)
+                    _GLOBAL_FEED.add(dashboard.CAT_THREAD, _thread_feed_message(tail))
 
             for halt in halts_index.diff(
                 dashboard._list_paths(
@@ -294,6 +306,27 @@ def _ensure_watcher() -> None:
         t = threading.Thread(target=_watcher_loop, daemon=True, name="sovereign-dashboard-watcher")
         t.start()
         _watcher_started = True
+
+
+# ── What this process loaded (version 2 console, D1, 2026-12-02) ───────────
+#
+# Read ONCE, here, when the console imports its code: the commit of the
+# repository it runs from, whether tracked files were changed, and when this
+# process started (ps, through hq_push.ps_proc_start). Never re-read at request
+# time, so a console that was not restarted after a merge keeps reporting what
+# it loaded, and the WHAT IS RUNNING panel shows the difference.
+_REPO_PATH = Path(__file__).resolve().parent.parent.parent
+_LOADED = dashboard_readers.capture_loaded(_REPO_PATH, os.getpid(), hq_push.ps_proc_start)
+
+# The snapshot's key contract, as a number.
+#   Who set it: the version 2 console build (D1), 2026-12-02, which added a
+#     schema_version key.
+#   Why: a reader can tell which keys to expect without counting them.
+#   What it counts: 1 = the 26 keys through `schema_version` itself; 2 = 27,
+#     `governance` appended (D2); 3 = 28, `seats` appended (D3). It rises by
+#     one each time a key is appended; keys are never inserted or renamed.
+#   When it changes: with the commit that appends a key, in the same line.
+SNAPSHOT_SCHEMA_VERSION = 3
 
 
 # ── Static directory ────────────────────────────────────────────────────────
@@ -447,7 +480,28 @@ def build_snapshot() -> dict:
     bridge's 192-bit arrival capability token and the sole input to an
     unauthenticated poll route; /snapshot.json is served with a CORS
     wildcard, so publishing it here would hand any origin the mint. See
-    dashboard_readers.read_arrival_gate."""
+    dashboard_readers.read_arrival_gate.
+
+    ── 2026-12-01 (console truth) ── Key 24, `stack_time`, appended: the
+    Stack's own clock (stack_time.stack_time), which the header shows. A
+    lived entry (lived.is_lived) sends no words anywhere in this dict: the
+    latest previews, the feed and the open-threads panel carry its time,
+    layer, the words "lived entry" and its label only. And the two notes
+    above about the CORS wildcard and the missing Host check describe the
+    route before that day: /snapshot.json and /events now refuse a Host that
+    is not 127.0.0.1/localhost on the bound port and send the cross-site
+    header only to the console's own origin. The withholding rules above
+    stand regardless; the snapshot is still a document without auth.
+
+    ── 2026-12-02 (version 2 console) ── Keys 25 and 26, `running` and
+    `schema_version`, appended: what the console loaded at its start, what
+    the Stack serves, what is on disk, and whether they agree
+    (dashboard_readers.read_running); then SNAPSHOT_SCHEMA_VERSION, which
+    rises by one with every key appended after it. Key 27, `governance`
+    (dashboard_readers.read_governance): proposal-queue metadata and standing
+    policies, read-only. Key 28, `seats` (dashboard_readers.read_seats): the
+    bridge's seat registry by name, enabled, scope and last seen; never a
+    token, a capability id or anything a seat could act with."""
     restart_counts: dict[str, int | None] = {}
     # ONE count read per poll, taken before collect_state so the halt reading
     # (halts_open, 2026-11-14) and unacked_signals below come from the same fold.
@@ -556,6 +610,28 @@ def build_snapshot() -> dict:
         # halts_count hot.
         "halts_open": state.halts_open,
         "halts_open_source": state.halts_open_source,
+        # ── Key 24 (2026-12-01), appended, never inserted ──
+        # Sovereign Stack time (Local Time Law part 6, "the door gives the
+        # time"): stack_time.stack_time(), the four fields, or its form with
+        # an "unavailable" reason. The header shows this and never the
+        # browser's clock. Called through the module so a test can inject
+        # the moment (stack_time.read_clock). stack_time never raises; the
+        # _safe_section wrapper is the same per-key fail-soft as its peers.
+        "stack_time": _safe_section(stack_clock.stack_time),
+        # ── Keys 25 and 26 (2026-12-02, version 2 console D1), appended ──
+        # What the console, the Stack and the disk are running, and whether
+        # they agree (dashboard_readers.read_running), then the contract number.
+        "running": _safe_section(lambda: dashboard_readers.read_running(_LOADED)),
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        # ── Key 27 (2026-12-02, version 2 console D2), appended ──
+        # Proposal-queue METADATA (queue, age, status, tool, claim-bearing;
+        # never a body, title, domain, id or seat name) and standing policies
+        # (id, title, date set, versions). Read-only: nothing here acts.
+        "governance": _safe_section(dashboard_readers.read_governance),
+        # ── Key 28 (2026-12-02, version 2 console D3), appended ──
+        # The seat registry: name, enabled, scope, last seen.
+        # An absent or unreadable registry says so; it is never "no seats".
+        "seats": _safe_section(dashboard_readers.read_seats),
     }
 
 
@@ -595,6 +671,10 @@ def _hq_status_payload() -> dict:
     link = hq_push.get_link()
     st["listening"] = link.listening()
     st["push"] = _safe_section(link.status)
+    # The owner's name for the page's comms line (version 2 console, D4), from
+    # the owner's settings; with none set, "the owner of this Stack". Studio-only
+    # route, so the snapshot carries no name.
+    st["owner"] = read_owner().who()
     return st
 
 
@@ -775,7 +855,7 @@ def _guarded_restart_confirm(service: str, confirm_token: str) -> connectivity.A
         raise RuntimeError(
             "restart enact is disabled this pass (BUILD_SPEC.md §2d) — "
             "flip _RESTART_ENACT_ENABLED only after all six preconditions, "
-            "including Anthony's explicit go, are met"
+            f"including {read_owner().whose()} explicit go, are met"
         )
     with _restart_confirm_lock:
         entry = _restart_confirm_tokens.pop(confirm_token, None)
@@ -1026,9 +1106,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     ) -> None:
         """`cors=False` drops Access-Control-Allow-Origin: * — required on
         every action response and the CSRF token-minting response (§2a);
-        the wildcard stays on unchanged pre-existing routes (e.g.
-        /snapshot.json) so a caller relying on cross-origin reads there
-        isn't broken by this pass."""
+        the wildcard stays on the remaining JSON routes (/health, 404s).
+        Since 2026-12-01 /snapshot.json passes cors=False with the headers
+        of `_read_cors_headers` (the console's own origin only)."""
         body = json.dumps(payload, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1057,6 +1137,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").strip().lower()
         return host in {h.lower() for h in self._expected_hosts()}
+
+    def _read_cors_headers(self) -> dict:
+        """Headers for the two read routes (/snapshot.json, /events), 2026-12-01.
+
+        Until then both sent Access-Control-Allow-Origin: * , so any web page
+        open in a browser on this machine could read the snapshot. Now the
+        header is sent only when the request's Origin is the console's own
+        (the same set the action routes accept); a request with no Origin
+        (curl, scripts, the page's own same-origin fetch) needs no header and
+        gets none, and a foreign Origin gets none, so the browser withholds
+        the body from that page. `Vary: Origin` keeps a cache from serving
+        one answer to the other."""
+        headers = {"Vary": "Origin"}
+        origin = self.headers.get("Origin") or ""
+        if origin and origin in self._expected_origins():
+            headers["Access-Control-Allow-Origin"] = origin
+        return headers
 
     def _substrate_check(self) -> str | None:
         """Shared gate for every mutating route: Host allowlist, then
@@ -1113,6 +1210,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        # ── CHRONICLE EXPLORER (v2 plan step 9, ruling R13 B) ── begin ──
+        # Routes under /explorer, and the header link drawn on the index page
+        # only when the explorer's switch is on. Everything else about it lives
+        # in dashboard_explorer.py.
+        from . import dashboard_explorer
+
+        if dashboard_explorer.owns(path):
+            dashboard_explorer.handle(self, parsed)
+            return
+        if path in ("/", "/index.html") and dashboard_explorer.enabled():
+            body = dashboard_explorer.index_with_link(_read_static("index.html"))
+            if body is not None:
+                self._send_static(200, body, "text/html; charset=utf-8")
+                return
+        # ── CHRONICLE EXPLORER ── end ──
+
         # Method discipline (§2a): the action routes and the /hq mutating routes are POST-only.
         if path in _POST_ONLY_ROUTES:
             self._send_json(405, {"error": "method not allowed, POST only"}, cors=False)
@@ -1151,16 +1264,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_static(200, body, "text/html; charset=utf-8")
             return
 
-        if path == "/snapshot.json":
+        if path in ("/snapshot.json", "/events"):
+            # Who may read (2026-12-01): a Host that is not this machine's
+            # local name is refused (DNS rebinding), as on the action routes;
+            # the cross-site header goes only to the console's own origin.
+            if not self._host_ok():
+                self._send_json(403, {"error": "host not allowlisted"}, cors=False)
+                return
+            if path == "/events":
+                self._stream_events()
+                return
             try:
                 snapshot = build_snapshot()
-                self._send_json(200, snapshot)
+                self._send_json(200, snapshot, cors=False, headers=self._read_cors_headers())
             except Exception as e:
-                self._send_json(500, {"error": str(e)})
-            return
-
-        if path == "/events":
-            self._stream_events()
+                self._send_json(
+                    500, {"error": str(e)}, cors=False, headers=self._read_cors_headers()
+                )
             return
 
         if path.startswith("/static/"):
@@ -1522,7 +1642,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Own origin only (2026-12-01); the Host was checked in do_GET.
+        for k, v in self._read_cors_headers().items():
+            self.send_header(k, v)
         self.end_headers()
         try:
             while True:

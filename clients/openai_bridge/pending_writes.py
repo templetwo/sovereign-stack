@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from sovereign_stack.atomic_io import replace_file_atomically
+from sovereign_stack.stack_time import record_stamp
+from sovereign_stack.provenance import default_sovereign_root
 
 from .audit import AuditEvent, append_audit_event
 from .hash_chain import get_last_audit_hash, hash_pending_write, verify_chain
@@ -29,7 +32,34 @@ from .risk import RiskLevel, risk_classify
 
 logger = logging.getLogger(__name__)
 
-PENDING_DIR = Path.home() / ".sovereign" / "openai_bridge" / "pending_writes"
+
+def _resolve_pending_dir() -> Path:
+    """The queue folder under the Stack's root, resolved NOW: SOVEREIGN_ROOT
+    when set, else ~/.sovereign (provenance.default_sovereign_root, the rule
+    the rest of the code uses). With SOVEREIGN_ROOT unset this is
+    Path.home() / ".sovereign" / "openai_bridge" / "pending_writes", the
+    exact path this module fixed at import before 2026-12-01."""
+    return default_sovereign_root() / "openai_bridge" / "pending_writes"
+
+
+# Kept as a module name because tests and the smoke test rebind it and other
+# modules import it. Its import-time value is remembered by identity:
+# _pending_dir() honours a rebound PENDING_DIR (a different object) and
+# otherwise resolves afresh on every use, so the folder follows the Stack's
+# root instead of the home this module first saw. A caller that READS
+# PENDING_DIR gets the import-time value; call _pending_dir() for the folder
+# in use.
+PENDING_DIR = _resolve_pending_dir()
+_PENDING_DIR_AT_IMPORT = PENDING_DIR
+
+
+def _pending_dir() -> Path:
+    """The queue folder in use now (see PENDING_DIR above)."""
+    current = PENDING_DIR
+    if current is not _PENDING_DIR_AT_IMPORT:
+        return current
+    return _resolve_pending_dir()
+
 
 # Tools whose Ring 2 calls map to a specific underlying Stack tool.
 # Used by commit (mocked in Phase 2) to record what would execute.
@@ -74,11 +104,24 @@ class Proposal:
     revision_notes: str | None = None
     commit_result: dict | None = None  # populated after commit (mocked in Phase 2)
 
+    # Who ORDERED the commit (record honesty, 2026-12-01): the name given to
+    # commit_pending_write, checked by _require_reviewer. Set only when a live
+    # commit writes the proposal (committed or commit_failed); a dry run
+    # returns it on the in-memory proposal and saves nothing. Left OUT of
+    # to_dict while None, so a proposal hashed before this field existed
+    # hashes the same, and in _MUTABLE so setting it never reads as tampering.
+    # A proposal committed before this build has no such key: its orderer is
+    # not recorded, and nothing is filled in for it.
+    committed_by: str | None = None
+
     prev_hash: str | None = None
     audit_hash: str = ""
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if d.get("committed_by") is None:
+            d.pop("committed_by", None)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Proposal":
@@ -144,7 +187,6 @@ def validate_pending_write(proposal: Proposal) -> list[str]:
             f"referential check could not run ({type(exc).__name__}) — refusing rather than assuming the target exists"
         )
 
-
     # DOMAIN-LABEL VALIDATION — the 2026-08-28 commit_failed specimen. A "/" in
     # a domain validated clean here, was approved by a human, and then died at
     # commit as a bare ENOENT, because upstream turns that argument into a
@@ -178,9 +220,12 @@ def validate_pending_write(proposal: Proposal) -> list[str]:
 
 # Commit targets whose live Stack inputSchema declares `verified_by` (measured
 # against list_tools() 2026-08-30: record_insight declares it; record_learning,
-# handoff, close_session, record_open_thread and comms_acknowledge do not).
+# close_session, record_open_thread and comms_acknowledge do not; handoff has
+# declared it since 2026-12-02).
 # Mirrors bridge_core.pending_writes.VERIFIED_BY_TARGETS.
-VERIFIED_BY_TARGETS: frozenset[str] = frozenset({"record_insight"})
+# handoff JOINED 2026-12-02 (version 2, Task 12): it now declares verified_by
+# and checks it at write exactly as record_insight does.
+VERIFIED_BY_TARGETS: frozenset[str] = frozenset({"record_insight", "handoff"})
 
 
 def translate_receipt_url(args: dict, commit_target: str) -> dict:
@@ -244,7 +289,7 @@ def create_pending_write(
 
     The underlying Stack tool is never called. Only a proposal file is created.
     """
-    PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    _pending_dir().mkdir(parents=True, exist_ok=True)
 
     receipts = receipts or []
     proposed_layer = args.get("layer", "hypothesis")
@@ -268,11 +313,15 @@ def create_pending_write(
 
     prev_hash = get_last_audit_hash()
     proposal_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+    # ONE MOMENT, TWO SPELLINGS (Local Time Law, part 3; 2026-12-02): the
+    # stored timestamp is the owner's local time with its offset; the file
+    # name below keeps the UTC digits it always had (the queue lists by name).
+    moment = datetime.now(timezone.utc)
+    now = moment.isoformat()
 
     proposal = Proposal(
         proposal_id=proposal_id,
-        timestamp=now,
+        timestamp=record_stamp(moment),
         source_instance=source_instance,
         session_id=session_id or "unknown",
         tool=tool_name,
@@ -315,7 +364,7 @@ def create_pending_write(
         filename = (
             now.replace(":", "-").replace("+", "Z")[:19] + f"_{tool_name}_{proposal_id[:8]}.json"
         )
-        proposal_path = PENDING_DIR / filename
+        proposal_path = _pending_dir() / filename
         proposal_path.write_text(json.dumps(d, indent=2, default=str))
 
         append_audit_event(
@@ -349,8 +398,8 @@ def create_pending_write(
 
 def _load_proposal(proposal_id: str) -> tuple[Proposal, Path]:
     """Find and load a proposal file by its proposal_id prefix or full id."""
-    PENDING_DIR.mkdir(parents=True, exist_ok=True)
-    matches = list(PENDING_DIR.glob(f"*{proposal_id[:8]}*.json"))
+    _pending_dir().mkdir(parents=True, exist_ok=True)
+    matches = list(_pending_dir().glob(f"*{proposal_id[:8]}*.json"))
     if not matches:
         raise FileNotFoundError(f"No proposal found for id: {proposal_id}")
     if len(matches) > 1:
@@ -368,7 +417,9 @@ def _load_proposal(proposal_id: str) -> tuple[Proposal, Path]:
 
 def _save_proposal(proposal: Proposal, path: Path) -> None:
     d = proposal.to_dict()
-    path.write_text(json.dumps(d, indent=2, default=str))
+    # A reviewed proposal rewrites its own file: swap it in whole, so a crash
+    # mid-write leaves the queue entry as it was, never emptied.
+    replace_file_atomically(path, json.dumps(d, indent=2, default=str))
 
 
 def _require_reviewer(name: str | None, param: str) -> str:
@@ -400,13 +451,21 @@ def _require_reviewer(name: str | None, param: str) -> str:
     return name.strip()
 
 
+# Approve, reject and retry refuse the house's placeholder words, the same
+# names a commit refuses (the owner's ruling of 2026-12-01). That check is
+# bridge_core's ONE function over handoff's ONE list, imported here rather
+# than copied, so the two drains cannot drift. Needs-revision keeps
+# _require_reviewer above.
+from bridge_core.pending_writes import _require_named_reviewer  # noqa: E402
+
+
 def approve_pending_write(proposal_id: str, *, approved_by: str) -> Proposal:
     """
     Mark a pending proposal as approved.
 
     Approval is not commitment. The underlying Stack tool is not called here.
     """
-    approved_by = _require_reviewer(approved_by, "approved_by")
+    approved_by = _require_named_reviewer(approved_by, "approved_by")
     proposal, path = _load_proposal(proposal_id)
 
     if proposal.status != "pending":
@@ -416,7 +475,7 @@ def approve_pending_write(proposal_id: str, *, approved_by: str) -> Proposal:
 
     proposal.status = "approved"
     proposal.reviewed_by = approved_by
-    proposal.reviewed_at = datetime.now(timezone.utc).isoformat()
+    proposal.reviewed_at = record_stamp(datetime.now(timezone.utc))
 
     _save_proposal(proposal, path)
     append_audit_event(
@@ -455,7 +514,10 @@ _LAYER_MAP = {"reflection": "hypothesis"}
 # test rather than by an import. Kept separate on that basis, and asserted
 # equal by test_bridge_drain_provenance / test_ring2_post_v121_regressions.
 PROVENANCE_PASSTHROUGH_TARGETS: frozenset[str] = frozenset(
-    {"handoff", "close_session", "record_insight"}
+    # record_open_thread JOINED 2026-12-02 (version 2, Task 11): it has
+    # declared and stored source_instance since 2026-08-28, and a drained
+    # thread landed with no author because this set did not name it.
+    {"handoff", "close_session", "record_insight", "record_open_thread"}
 )
 
 
@@ -629,6 +691,7 @@ def _precondition_check(proposal: Proposal) -> list[str]:
         "reviewed_at",
         "revision_notes",
         "commit_result",
+        "committed_by",
         "audit_hash",
     }
     d = proposal.to_dict()
@@ -652,6 +715,7 @@ def _record_commit_failure(
     path: Path,
     error: str,
     stack_response: dict | None,
+    committed_by: str,
 ) -> Proposal:
     """Record a live commit that did not land, and return the proposal.
 
@@ -663,19 +727,20 @@ def _record_commit_failure(
     """
     posted = stack_response is not None
     proposal.status = "commit_failed"
+    proposal.committed_by = committed_by
     proposal.commit_result = {
         "live": True,
         "committed": False,
         "commit_target": proposal.commit_target,
         "error": error,
         **({"stack_response": stack_response} if posted else {"posted": False}),
-        "failed_at": datetime.now(timezone.utc).isoformat(),
+        "failed_at": record_stamp(datetime.now(timezone.utc)),
     }
     _save_proposal(proposal, path)
     append_audit_event(
         AuditEvent.COMMIT_FAILED,
         proposal_id=proposal_id,
-        actor="bridge",
+        actor=committed_by,
         details={
             "tool": proposal.tool,
             "commit_target": proposal.commit_target,
@@ -691,7 +756,7 @@ def _record_commit_failure(
         append_audit_event(
             AuditEvent.CHAIN_BROKEN,
             proposal_id=proposal_id,
-            actor="bridge",
+            actor=committed_by,
             details={"message": msg, "after": "commit_failed"},
         )
 
@@ -704,7 +769,7 @@ def _record_commit_failure(
     return proposal
 
 
-def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
+def commit_pending_write(proposal_id: str, live: bool = False, *, committed_by: str) -> Proposal:
     """
     Execute an approved proposal against the Stack.
 
@@ -713,6 +778,15 @@ def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
 
     ChatGPT cannot trigger live=True — only Anthony's terminal has that authority.
     """
+    # The orderer's name (_require_orderer: approve's rule plus the commit-only
+    # refusals), checked BEFORE anything is read or written. Nothing else about who may commit
+    # changes here: no tier, scope, approval path or status besides "a name
+    # is given".
+    # The commit-only refusals (placeholder words, "bridge") are bridge_core's
+    # one definition, imported, so the two drains cannot drift.
+    from bridge_core.pending_writes import _require_orderer
+
+    committed_by = _require_orderer(committed_by)
     proposal, path = _load_proposal(proposal_id)
 
     # Pre-commit validation (always runs)
@@ -740,6 +814,9 @@ def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
     )
 
     if not live:
+        # Returned on the in-memory proposal only: a dry run saves nothing, and
+        # a committed_by on a proposal that was never committed would be false.
+        proposal.committed_by = committed_by
         # Dry-run: show the body a live commit would actually send
         # (layer translated, provenance injected).
         proposal.commit_result = {
@@ -753,7 +830,7 @@ def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
         return proposal
 
     if refusal:
-        return _record_commit_failure(proposal_id, proposal, path, refusal, None)
+        return _record_commit_failure(proposal_id, proposal, path, refusal, None, committed_by)
 
     # ── Live commit ───────────────────────────────────────────────────────────
     token = os.environ.get("BRIDGE_TOKEN", "")
@@ -781,21 +858,24 @@ def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
     # absence is not failure. Twin of the guard in bridge_core.pending_writes.
     if isinstance(stack_result, dict) and "ok" in stack_result and not stack_result["ok"]:
         stack_error = stack_result.get("error") or "Stack rejected the write (ok=false)"
-        return _record_commit_failure(proposal_id, proposal, path, stack_error, stack_result)
+        return _record_commit_failure(
+            proposal_id, proposal, path, stack_error, stack_result, committed_by
+        )
 
     proposal.status = "committed"
+    proposal.committed_by = committed_by
     proposal.commit_result = {
         "live": True,
         "commit_target": proposal.commit_target,
         "stack_response": stack_result,
-        "committed_at": datetime.now(timezone.utc).isoformat(),
+        "committed_at": record_stamp(datetime.now(timezone.utc)),
     }
 
     _save_proposal(proposal, path)
     append_audit_event(
         AuditEvent.COMMITTED,
         proposal_id=proposal_id,
-        actor="bridge",
+        actor=committed_by,
         details={
             "tool": proposal.tool,
             "commit_target": proposal.commit_target,
@@ -811,7 +891,7 @@ def commit_pending_write(proposal_id: str, live: bool = False) -> Proposal:
         append_audit_event(
             AuditEvent.CHAIN_BROKEN,
             proposal_id=proposal_id,
-            actor="bridge",
+            actor=committed_by,
             details={"message": msg},
         )
     else:
@@ -842,7 +922,7 @@ def retry_pending_write(proposal_id: str, *, actor: str) -> Proposal:
     displayed beside status="approved" reads as a live failure — the full prior
     result is preserved in the audit event.
     """
-    actor = _require_reviewer(actor, "actor")
+    actor = _require_named_reviewer(actor, "actor")
     proposal, path = _load_proposal(proposal_id)
     if proposal.status != "commit_failed":
         raise ValueError(
@@ -853,8 +933,13 @@ def retry_pending_write(proposal_id: str, *, actor: str) -> Proposal:
     prior = dict(proposal.commit_result or {})
     prior_error = prior.get("error", "(no error recorded)")
 
+    prior_committed_by = proposal.committed_by
     proposal.status = "approved"
     proposal.commit_result = None
+    # Cleared for the same reason commit_result is: a stale orderer beside
+    # status "approved" reads as a live one. The prior orderer is kept in the
+    # audit event below.
+    proposal.committed_by = None
     _save_proposal(proposal, path)
     append_audit_event(
         AuditEvent.RETRY_ARMED,
@@ -865,6 +950,7 @@ def retry_pending_write(proposal_id: str, *, actor: str) -> Proposal:
             "commit_target": proposal.commit_target,
             "prior_error": prior_error,
             "prior_commit_result": prior,
+            "prior_committed_by": prior_committed_by,
         },
     )
     logger.info(
@@ -918,7 +1004,7 @@ def reject_pending_write(
     ``commit_result`` IS LEFT UNTOUCHED — it is the evidence of what actually
     happened at the Stack, and a revocation must not edit that history.
     """
-    rejected_by = _require_reviewer(rejected_by, "rejected_by")
+    rejected_by = _require_named_reviewer(rejected_by, "rejected_by")
     proposal, path = _load_proposal(proposal_id)
 
     allowed = _REVOCABLE_STATUSES if revoke_approval else _REJECTABLE_STATUSES
@@ -934,7 +1020,7 @@ def reject_pending_write(
 
     proposal.status = "rejected"
     proposal.reviewed_by = rejected_by
-    proposal.reviewed_at = datetime.now(timezone.utc).isoformat()
+    proposal.reviewed_at = record_stamp(datetime.now(timezone.utc))
     proposal.revision_notes = reason
 
     _save_proposal(proposal, path)
@@ -1002,9 +1088,9 @@ def list_pending_writes(status: str | None = None) -> list[dict]:
     List proposals, optionally filtered by status.
     Returns a summary list (not full proposal objects).
     """
-    PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    _pending_dir().mkdir(parents=True, exist_ok=True)
     results = []
-    for path in sorted(PENDING_DIR.glob("*.json")):
+    for path in sorted(_pending_dir().glob("*.json")):
         try:
             d = json.loads(path.read_text())
             if status is None or d.get("status") == status:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -461,9 +462,45 @@ def plant_withdrawal(
     return path
 
 
+# The tools run_door may dispatch, each checked to resolve its store through
+# the singletons and environment patched below (the runway's review fix 2,
+# 2026-12-01). A tool not listed is REFUSED rather than run, because a tool
+# that resolves its own root (inspect_claim resolves its chronicle through
+# provenance.default_chronicle_root) would read the live store.
+RUN_DOOR_TOOLS = frozenset(
+    {
+        "arrive",
+        "arrive_lineage",
+        "where_did_i_leave_off",
+        "heartbeat",
+        "start_here",
+        "my_toolkit",
+        "descend",
+        "recall_insights",
+        "get_open_threads",
+        "inspect_claim",
+        "handoff",
+        "handoff_archaeology",
+        "close_session",
+        # Checked 2026-12-01 (record honesty, item 3): reads experiential
+        # (patched), session_handoff.json and self_model.json under
+        # DEFAULT_ROOT (patched), and saves the fresh spiral to
+        # SPIRAL_STATE_PATH (patched); the global spiral_state it replaces is
+        # restored by the patch on exit.
+        "spiral_inherit",
+    }
+)
+
+
 @contextlib.contextmanager
 def _patched_singletons(root: Path):
-    """Redirect every live singleton the doors touch at the tmp fixture root."""
+    """Redirect every live singleton the doors touch at the tmp fixture root.
+
+    Also SOVEREIGN_ROOT and SOVEREIGN_CHRONICLE (review fix 2 of the runway,
+    2026-12-01): code that resolves its root on call through
+    provenance.default_sovereign_root / default_chronicle_root (inspect_claim,
+    the protected-record index, the ground ledger) used to resolve to the
+    live ~/.sovereign inside run_door; it now resolves to this root."""
     from sovereign_stack import policies as policies_mod
     from sovereign_stack import reflections as reflections_mod
     from sovereign_stack import server
@@ -476,6 +513,12 @@ def _patched_singletons(root: Path):
         return None
 
     with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            patch.dict(
+                os.environ,
+                {"SOVEREIGN_ROOT": str(root), "SOVEREIGN_CHRONICLE": str(root / "chronicle")},
+            )
+        )
         stack.enter_context(patch.object(server, "DEFAULT_ROOT", str(root)))
         stack.enter_context(
             patch.object(server, "experiential", ExperientialMemory(root=str(root / "chronicle")))
@@ -507,6 +550,12 @@ def run_door(root: Path, name: str, arguments: dict, *, retired: bool = False) -
     production caller has no route past it.
     """
     from sovereign_stack.server import _dispatch_registered_tool, _dispatch_tool
+
+    if name not in RUN_DOOR_TOOLS:
+        raise AssertionError(
+            f"run_door does not know that {name!r} is redirected to the fixture root; "
+            "check how it resolves its store and add it to RUN_DOOR_TOOLS"
+        )
 
     door = _dispatch_registered_tool if retired else _dispatch_tool
 
@@ -557,6 +606,52 @@ _ASOF_BLOCK = re.compile(r"━━━ AS OF ━━━\n(?:.*\n)*?\n", re.MULTILIN
 # on the foyer and gentle doors).
 _APERTURE_BLOCK = re.compile(r"━━━ APERTURE \([^)]*\) ━━━\n(?:.*\n)*?\n", re.MULTILINE)
 
+# THE LIVED LAYER pointer is an INTENDED ADDITION on all three doors (added
+# 2026-11-30, the lived-layer door build), stripped exactly as the aperture is,
+# so the goldens stay the pristine record. Each pattern is anchored to the
+# addition's own fixed text and nothing around it: the full door's block runs
+# from its header through its closing blank line; the foyer's is its one line;
+# the gentle door's is its soft heading, its one fixed line and the blank
+# after it (the heading added in round 1, F5, stripped with them). The new text
+# itself is pinned by tests/test_lived_layer.py, not by these goldens. The
+# same build RENAMED the marker header (it claimed the markers "do not fade"),
+# which no strip can express, so full.txt carries that one hand-edited line.
+# The owner's name and pronoun inside each pattern match any text, so the
+# strip holds for whichever owner the doors were rendered for.
+_LIVED_FULL_BLOCK = re.compile(
+    r"━━━ THE LIVED LAYER \([^()\n]+ own account, kept at full weight\) ━━━\n(?:.*\n)*?\n",
+    re.MULTILINE,
+)
+_LIVED_FOYER_LINE = re.compile(r"^  The lived layer \([^()\n]+ own account\): .*\n", re.MULTILINE)
+_LIVED_GENTLE_LINE = re.compile(
+    r"^"
+    + re.escape("━━━ THE LIVED LAYER ━━━\n")
+    + r"[^\n]+ own account of [^\n]+ life is kept here, whole\. It is one call away"
+    + r".*\n\n",
+    re.MULTILINE,
+)
+
+# THE SOVEREIGN STACK TIME line is an INTENDED ADDITION on every door (added
+# 2026-12-01, the door-gives-time build, Local Time Law part 6), stripped
+# exactly as the blocks above are so the goldens stay the pristine record. It
+# is the door's first line and is followed by one blank line; the line itself
+# is pinned by tests/test_stack_time.py, not by these goldens.
+_STACK_TIME_LINE = re.compile(r"\ASOVEREIGN STACK TIME: .*\n\n")
+
+# YOUR LINE is an INTENDED ADDITION on all three doors (added 2026-12-01, the
+# runway: the arriving model's own line, right under the time line), stripped
+# exactly as the blocks above are so the goldens stay the pristine record. It
+# begins its door once the time line is stripped, and it always ends with the
+# house's line and one blank line (a letter body inside it may hold blank
+# lines, so the end is anchored on that last line, not on the first blank).
+# The block itself is pinned by tests/test_runway.py, not by these goldens.
+# The same build REWORDED lines no strip can express (the preamble's HANDOFFS
+# paragraph, the foyer's handoffs, marker, lineage and Next lines, and the
+# lineage door's refs and open line), so those are hand-edited in the goldens.
+_YOUR_LINE_BLOCK = re.compile(
+    r"\A━━━ YOUR LINE ━━━\n(?:.*\n)*?  The house (?:also keeps|keeps no) .*\n\n"
+)
+
 _SUBS = [
     # Spiral status volatile values (live counters + wall-clock duration + the
     # fresh session id).
@@ -576,6 +671,29 @@ _SUBS = [
 ]
 
 
+# Every stamp that carries a zone, as its UTC moment to the second, offset
+# dropped. ADDED 2026-12-02 (Local Time Law, part 3): the doors now SHOW stored
+# times in the owner's local time with its offset, where the pristine goldens
+# show the stored UTC text. Both sides are reduced to the moment they name, so
+# a door that shows a DIFFERENT moment still diverges; only the spelling of the
+# same moment is forgiven. A zone-less stamp (e.g. an old [:19] row) is left as
+# written.
+_ZONED_STAMP = re.compile(r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})")
+
+
+def canonical_moments(text: str) -> str:
+    """``text`` with every zoned stamp reduced to its UTC moment (see above).
+    normalize() applies it to rendered output; a test comparing against a
+    stored golden applies it to the golden too."""
+    return _ZONED_STAMP.sub(_moment_of, text)
+
+
+def _moment_of(match: re.Match) -> str:
+    stamp = match.group(1) + (match.group(3).replace("Z", "+00:00"))
+    moment = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def normalize(text: str, root: Path | None = None) -> str:
     """Strip the intended added blocks (as-of, aperture) and mask run-volatile tokens.
 
@@ -584,13 +702,18 @@ def normalize(text: str, root: Path | None = None) -> str:
     timestamps embedded in fixture data) must match exactly. ``root`` masks the
     per-run tmp sovereign path that leaks into the lineage footer.
     """
+    text = _STACK_TIME_LINE.sub("", text)
+    text = _YOUR_LINE_BLOCK.sub("", text)
     text = _ASOF_BLOCK.sub("", text)
     text = _APERTURE_BLOCK.sub("", text)
+    text = _LIVED_FULL_BLOCK.sub("", text)
+    text = _LIVED_FOYER_LINE.sub("", text)
+    text = _LIVED_GENTLE_LINE.sub("", text)
     if root is not None:
         text = text.replace(str(root), "<ROOT>")
     for pat, repl in _SUBS:
         text = pat.sub(repl, text)
-    return text
+    return canonical_moments(text)
 
 
 def _now_iso() -> str:

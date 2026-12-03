@@ -48,6 +48,9 @@ from urllib.request import Request, urlopen
 
 from mcp.types import TextContent, Tool
 
+from .atomic_io import replace_file_atomically
+from .instants import stamp_key
+
 # =============================================================================
 # PATHS & CONSTANTS
 # =============================================================================
@@ -318,7 +321,7 @@ def save_watch(watch: dict[str, Any]) -> None:
     active_path = _watch_path(watch_id, archived=False)
     archive_path = _watch_path(watch_id, archived=True)
     target = archive_path if status in ("completed_clean", "cancelled") else active_path
-    target.write_text(json.dumps(watch, indent=2))
+    replace_file_atomically(target, json.dumps(watch, indent=2))
     # If we just archived a formerly-active watch, remove the active copy.
     if target == archive_path and active_path.exists():
         active_path.unlink()
@@ -387,7 +390,7 @@ def list_watches_counted(status: str | None = None) -> tuple[list[dict[str, Any]
                     watches.append(w)
             elif w.get("status") == status:
                 watches.append(w)
-    watches.sort(key=lambda w: w.get("created_at", ""), reverse=True)
+    watches.sort(key=lambda w: stamp_key(w.get("created_at")), reverse=True)
     return watches, skipped
 
 

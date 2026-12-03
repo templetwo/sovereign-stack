@@ -128,12 +128,11 @@ class TestRegistryDriftGuard:
             "(new tools default to step-up at runtime until classified), or "
             "add it to HELD_UNCLASSIFIED with the reason and the date."
         )
-        # A RETIRED tool is classified-but-unpublished ON PURPOSE, and the
-        # classification is deliberately kept: the retirement of 2026-09-06
-        # unpublished 48 names without deleting a single implementation, and
-        # leaving their tiers in place is what keeps un-retiring a one-line
-        # edit. Anything classified, unpublished AND unretired is still a
-        # ghost and still fails here.
+        # A RETIRED tool may stay classified-but-unpublished in
+        # DESTRUCTIVE_TOOLS (that set only adds a gate). BASE_TOOLS names no
+        # retired tool since 2026-12-02: see test_the_base_list_names_no_retired_tool.
+        # Anything classified, unpublished AND unretired is still a ghost and
+        # still fails here.
         from sovereign_stack.server import RETIRED_TOOLS
 
         ghosts = sorted(frozen - names - set(RETIRED_TOOLS))
@@ -146,3 +145,42 @@ class TestRegistryDriftGuard:
         assert not held_but_absent, (
             f"HELD_UNCLASSIFIED names tools that are not live: {held_but_absent}"
         )
+
+
+class TestTheBaseListCensus:
+    """Task 9 of October's plan 2, carried into version 2 (built 2026-12-02).
+
+    The base list kept 39 names the server retired on 2026-09-06, so a reader
+    could not tell a live grant from a dead one. A base grant must name a tool
+    the server publishes. The census can fail: the planted control below puts
+    one retired name back and the same check finds it.
+    """
+
+    @staticmethod
+    def _retired_in(base: frozenset[str]) -> list[str]:
+        from sovereign_stack.server import RETIRED_TOOLS
+
+        return sorted(base & set(RETIRED_TOOLS))
+
+    def test_the_base_list_names_no_retired_tool(self):
+        assert self._retired_in(BASE_TOOLS) == []
+
+    def test_every_base_name_is_published(self):
+        names = {t.name for t in asyncio.run(list_tools())}
+        assert sorted(BASE_TOOLS - names) == []
+
+    def test_the_census_finds_a_planted_retired_name(self):
+        assert self._retired_in(BASE_TOOLS | {"reflection_ack"}) == ["reflection_ack"]
+
+    def test_a_retired_name_still_never_reaches_the_tier_gate(self):
+        """Removing the names changes no call: the connector refuses a name the
+        server does not publish before classify() is asked (mcp_native._known_tool).
+        A retired name is not published."""
+        from claude_bridge import mcp_native
+
+        mcp_native._registry_names = None
+        try:
+            assert asyncio.run(mcp_native._known_tool("reflection_ack")) is False
+            assert asyncio.run(mcp_native._known_tool("recall_insights")) is True
+        finally:
+            mcp_native._registry_names = None

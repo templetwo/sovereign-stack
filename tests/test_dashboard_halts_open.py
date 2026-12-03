@@ -203,7 +203,9 @@ class TestSnapshot:
     def test_the_two_keys_are_appended_last(self, isolated_snapshot, monkeypatch):
         monkeypatch.setattr(web, "heartbeat_field", lambda: _ok_field())
         keys = list(web.build_snapshot().keys())
-        assert keys[-2:] == ["halts_open", "halts_open_source"]
+        # stack_time was appended after them on 2026-12-01, and more keys
+        # after it on 2026-12-02 (version 2 console): pinned by position.
+        assert keys[21:23] == ["halts_open", "halts_open_source"]
         assert keys.index("halts_count") == 2
 
     def test_snapshot_is_json(self, isolated_snapshot, monkeypatch):

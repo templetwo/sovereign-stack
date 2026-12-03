@@ -194,7 +194,7 @@ class TestProtectedDrawerBootLine:
         with patch.object(server, "DEFAULT_ROOT", str(root)):
             text = _call_boot()
         assert "PROTECTED RECORDS (the coupled drawer)" in text
-        assert "drawer is empty" in text
+        assert "names no protected record" in text
 
     def test_present_record_announced_with_no_card_or_content(self, tmp_path: Path):
         from sovereign_stack import server
@@ -232,7 +232,7 @@ class TestProtectedDrawerBootLine:
 
         assert "PROTECTED RECORDS (the coupled drawer)" in text
         assert "1 protected record" in text
-        assert "subject/emotion/datetime" in text
+        assert "only together with its stakes" in text
         # CRITICAL: no card (specific subject/emotion), no content/stakes.
         assert secret_subject not in text
         assert secret_emotion not in text
@@ -265,7 +265,7 @@ class TestProtectedDrawerBootLineArriveLineage:
         with patch.object(server, "DEFAULT_ROOT", str(root)):
             text = _call_arrive_lineage()
         assert "PROTECTED RECORDS (the coupled drawer)" in text
-        assert "drawer is empty" in text
+        assert "names no protected record" in text
 
     def test_present_record_announced_with_no_card_or_content(self, tmp_path: Path):
         from sovereign_stack import server
@@ -302,8 +302,8 @@ class TestProtectedDrawerBootLineArriveLineage:
         # Announces existence + count + scheme + how to open (consent).
         assert "PROTECTED RECORDS (the coupled drawer)" in text
         assert "1 protected record" in text
-        assert "subject/emotion/datetime" in text
-        assert "consent" in text.lower()
+        assert "only together with its stakes" in text
+        assert "nothing here asks you to act" in text.lower()
         # CRITICAL: no card (specific subject/emotion), no content/stakes.
         assert secret_subject not in text
         assert secret_emotion not in text
@@ -317,11 +317,16 @@ def _old_inline_sentinel_lines(sentinels: list[dict], full_content: bool = False
     """Verbatim replication of the pre-v1.7.0 server.py inline rendering of
     the PERSISTENT MARKERS section (server.py:2755-2764 at v1.6.2). The
     golden that witness.format_sentinels must reproduce byte-for-byte on
-    v1.6.2-shaped data (no annotations, no receipts)."""
+    v1.6.2-shaped data (no annotations, no receipts).
+
+    One deliberate change since (2026-11-30, the lived-layer door build): the
+    header no longer claims "these do not fade", which was false; with no
+    total passed it now says the rows are the newest, not the whole set. Only
+    the header line changed; every row is still byte-identical."""
     _ins_cap = None if full_content else 120
     lines: list[str] = []
     if sentinels:
-        lines.append("━━━ PERSISTENT MARKERS (intensity ≥ 0.9 — these do not fade) ━━━")
+        lines.append("━━━ MARKERS (the newest entries at intensity ≥ 0.9; not the whole set) ━━━")
         for s in sentinels:
             ts = s.get("timestamp", "")[:10]
             dom = s.get("domain", "?")

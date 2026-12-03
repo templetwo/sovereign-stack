@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from .instants import stamp_key
+
 COMMS_DIR = Path.home() / ".sovereign" / "comms"
 DEFAULT_CHANNEL = "general"
 MAX_LIMIT = 2000  # safety cap; callers asking for more should paginate
@@ -304,5 +306,5 @@ def get_acknowledgments(
             continue
         acks.append(ack)
 
-    acks.sort(key=lambda a: a.get("timestamp", ""), reverse=True)
+    acks.sort(key=lambda a: stamp_key(a.get("timestamp")), reverse=True)
     return acks

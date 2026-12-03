@@ -53,18 +53,30 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
+          key: pip-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml', 'bridge/requirements*.txt') }}
           restore-keys: |
             pip-${{ matrix.python-version }}-
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,bridge]"
 
       - name: Run full test suite
         run: |
           pytest tests/ --cov=sovereign_stack --cov-report=term-missing
+
+      # The bridge joined this repository on 2026-12-01 (folder bridge/, its
+      # history kept). Its suite has its own conftest.py, so it runs from its
+      # own folder, with this checkout's src/, clients/ and bridge/ first on
+      # the path. Its runtime requirements are the `bridge` extra above
+      # (copied from bridge/requirements.txt). That file states Python 3.11+
+      # for the bridge (stdlib `tomllib`), so this step skips the 3.10 leg.
+      - name: Run the bridge suite
+        if: matrix.python-version != '3.10'
+        working-directory: bridge
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/src:$GITHUB_WORKSPACE/clients:$GITHUB_WORKSPACE/bridge" python -m pytest -q
 
       # The stack must not describe itself by assertion. This regenerates the
       # capability projection from the live tool registry and FAILS THE BUILD

@@ -45,8 +45,11 @@ import _phase4_fixture as fx  # noqa: E402
 
 PLANTED_OBSERVATION = "The doorway metaphor and the watermark share a spine."
 MARKER_TS = "2026-07-15T10:00:00+00:00"
-FULL_HEADER = f"━━━ ACTIVITY SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({MARKER_TS}, inclusive) ━━━"
-FOYER_HEADER = f"━━━ SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({MARKER_TS}, inclusive) ━━━"
+# The marker's stamp is shown in the owner's local time since the Local Time
+# Law's part 3 (2026-12-02); "{shown}" is filled in at test time, in the zone
+# the door used.
+FULL_HEADER = "━━━ ACTIVITY SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({shown}, inclusive) ━━━"
+FOYER_HEADER = "━━━ SINCE NEWEST ENTRY IN DOMAIN 'reflection' ({shown}, inclusive) ━━━"
 GLOSS = (
     "  (close_session writes that domain at each close, from whichever seat ran it, "
     "so this may not be your close; a direct record_insight to the domain also moves it)"
@@ -125,7 +128,12 @@ def test_voices_name_exactly_the_five_live_voices(fixture_root: Path, door: str)
 
 def test_activity_header_names_its_marker_and_its_writer(fixture_root: Path):
     doors = fx.run_all_doors(fixture_root)
-    for door, header in (("full", FULL_HEADER), ("foyer", FOYER_HEADER)):
+    from sovereign_stack.stack_time import shown_stamp
+
+    shown = shown_stamp(MARKER_TS)
+    assert shown != MARKER_TS and shown.startswith("2026-07-15T")
+    for door, template in (("full", FULL_HEADER), ("foyer", FOYER_HEADER)):
+        header = template.format(shown=shown)
         lines = doors[door].splitlines()
         assert header in lines, (door, _headers(doors[door]))
         # The gloss naming close_session sits directly under the header.

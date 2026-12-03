@@ -114,3 +114,8 @@ logs/
 # drafts. Untracked by intent; swept into a commit by an over-broad `git add`
 # on 2026-08-27 and removed the same hour. Never publish from here.
 clients/grok-hq-co-pilot/
+
+# Claude Code's project MCP file holds one owner's own machine paths. The
+# repository ships .mcp.json.example instead; an owner's own .mcp.json stays
+# on their disk, untracked (ruled 2026-12-01, R19 A).
+.mcp.json

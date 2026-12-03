@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-03T00:42:55.718962+00:00", "domain": "made-up,garden", "content": "The made-up tomato row was watered at dusk.", "intensity": 0.5, "layer": "hypothesis", "session_id": "session_fixture_a", "source_instance": "fixture-writer"}
+{"timestamp": "2026-12-03T00:42:55.719300+00:00", "domain": "made-up,garden", "content": "The made-up bean row needs a taller frame.", "intensity": 0.5, "layer": "ground_truth", "session_id": "session_fixture_a", "source_instance": "fixture-writer"}

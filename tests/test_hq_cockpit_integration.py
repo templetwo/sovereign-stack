@@ -465,10 +465,13 @@ class TestStudioOnlyActivityAndComms:
         host, port = running_server
         _, body, hdr = _raw(host, port, "GET", "/snapshot.json")
         snap = json.loads(body)
-        # 23 since 2026-11-14: halts_open and halts_open_source appended after hq_panel.
-        assert "comms" not in snap and len(snap) == 23
+        # 23 since 2026-11-14: halts_open and halts_open_source appended after hq_panel;
+        # 24 since 2026-12-01: stack_time appended after them;
+        # 28 since 2026-12-02: running, schema_version, governance, seats appended
+        # (test_dashboard_v2_build.py).
+        assert "comms" not in snap and len(snap) == 28
         assert list(snap)[19:21] == ["honk_counts", "hq_panel"]
-        assert list(snap)[21:] == ["halts_open", "halts_open_source"]
+        assert list(snap)[21:24] == ["halts_open", "halts_open_source", "stack_time"]
         for f in TIMING_FIELDS:
             assert f not in snap["hq_panel"], f
         text = body.decode()
@@ -532,7 +535,7 @@ class TestCommsPage:
         assert html.index('id="hq-comms"') < html.index('id="hq-term"')
         for needle in (
             "function renderHqComms",
-            "last text from Anthony: ",
+            "last text from ${who}: ",
             "'comms unavailable'",
             "spool ok",
             "renderHqComms(null)",

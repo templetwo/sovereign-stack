@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from sovereign_stack.handoff import HandoffEngine, format_handoff_for_surface
+from sovereign_stack.stack_time import shown_stamp
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -237,7 +238,8 @@ class TestRenderedSurface:
         rendered = format_handoff_for_surface(by_id[_id(first)])
 
         assert f"CORRECTED BY {_id(second)}" in rendered
-        assert second["timestamp"] in rendered
+        # Shown in the owner's local time (Local Time Law, part 3, 2026-12-02).
+        assert shown_stamp(second["timestamp"]) in rendered
 
     def test_the_banner_precedes_the_stale_note(self, engine):
         """Order is the whole point. A correction printed after the claim it
@@ -262,7 +264,7 @@ class TestRenderedSurface:
         rendered = format_handoff_for_surface(engine.all()[0])
         expected = (
             f"• [thread: some-thread] Previous instance seat-under-test "
-            f"(session spiral_test, {record['timestamp']}) left this note:\n"
+            f"(session spiral_test, {shown_stamp(record['timestamp'])}) left this note:\n"
             f'    "ordinary"'
         )
         assert rendered == expected

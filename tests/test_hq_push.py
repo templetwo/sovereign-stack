@@ -561,7 +561,8 @@ class TestPushLink:
         line = next(ln for ln in text.splitlines() if "passed 24 hours open" in ln)
         assert re.fullmatch(
             r"- This panel session passed 24 hours open at [0-9]{2}:[0-9]{2}\. "
-            r'Information only: Anthony removed the clock on 2026-11-04 \("No time window"\)\. '
+            r"Information only: this Stack's first owner removed the clock on 2026-11-04 "
+            r'\("No time window"\)\. '
             r"Close when the work or the context calls for it, with the three lines\.",
             line,
         ), line

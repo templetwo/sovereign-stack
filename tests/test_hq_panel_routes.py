@@ -345,7 +345,9 @@ class TestSnapshotKeys:
         # (halts_open, halts_open_source), so they are pinned by position now,
         # not as the tail.
         assert keys[19:21] == ["honk_counts", "hq_panel"]
-        assert keys[21:] == ["halts_open", "halts_open_source"]
+        # stack_time appended after them on 2026-12-01; the version 2 console
+        # keys after it on 2026-12-02 (pinned in tests/test_dashboard_v2_build.py).
+        assert keys[21:24] == ["halts_open", "halts_open_source", "stack_time"]
         assert keys[:19] == FIRST_19_KEYS
 
     def test_honk_counts_are_two_labelled_numbers_never_folded(
@@ -465,8 +467,10 @@ class TestPageAssets:
         )
         for needle in needles:
             assert needle in html, needle
-        # 12 existing sections carry class="panel ..." plus the HQ panel.
-        assert html.count('class="panel ') == 13
+        # 12 existing sections carry class="panel ..." plus the HQ panel, plus
+        # the version 2 console's panels (2026-12-02; pinned by name in
+        # tests/test_dashboard_v2_build.py).
+        assert html.count('class="panel ') == 13 + 3
         # The HQ panel and ACTIVITY share the center column, HQ first; the
         # banner sits in its reserved slot above the terminal. The slice ends
         # at the column's OWN closing tag (div depth counter), not end of file.
@@ -654,6 +658,13 @@ class TestStudioOnly:
             lambda url, timeout=2.0: {"http_status": None, "body": "", "error": "m"},
         )
         monkeypatch.setenv("SOVEREIGN_ROOT", str(tmp_path))
+        # HTTPServer.server_bind names the server with socket.getfqdn(host); for
+        # 0.0.0.0 that is a lookup of this machine's host name, which the touch
+        # guard's network half refuses as a name that is not loopback (added
+        # 2026-12-02). The name is never read by these routes.
+        import socket as _socket
+
+        monkeypatch.setattr(_socket, "getfqdn", lambda name="": name or "localhost")
         server = web.serve(host="0.0.0.0", port=0)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -692,9 +703,14 @@ class TestStudioOnly:
         assert status == 200
 
     def test_live_plist_passes_no_host_flag(self):
-        plist = (
-            Path.home() / "Library" / "LaunchAgents" / "com.templetwo.sovereign-dashboard-web.plist"
-        )
+        import os
+        import pwd
+
+        # The account's real home, not HOME: the suites point HOME at a folder
+        # of their own (tests/conftest.py, 2026-12-02), and this file is the
+        # machine's launchd config, not the record.
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        plist = home / "Library" / "LaunchAgents" / "com.templetwo.sovereign-dashboard-web.plist"
         if not plist.exists():
             pytest.skip("not the Studio")
         import plistlib

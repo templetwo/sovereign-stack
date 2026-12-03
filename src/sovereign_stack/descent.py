@@ -119,9 +119,11 @@ from zoneinfo import ZoneInfo
 
 from mcp.types import Tool
 
+from . import lived as lived_mod
 from . import provenance as prov
 from .ground import _CONTENT_TRUNCATE_LEN
 from .handoff import NON_IDENTIFYING_CONSUMERS, _annotate_forward_links
+from .owner import read_owner
 from .protected import PROTECTED_ACTIONS
 from .scribe.redactor import redact as _redact
 
@@ -262,6 +264,13 @@ class Close:
     # only when its text is the one shown.
     reflection_locator: tuple[str, str] = ("", "")
     surprise_locator: tuple[str, str] | None = None
+    # A person's lived entry is never printed at a door (lived.shows_as_lived,
+    # the one rule; 2026-12-01). When the close row, or the joined surprise
+    # row whose text this close would show, is lived, this holds that row's
+    # door row (date, label, how to read it) and the boot block prints it in
+    # place of the three parts. descend(month=...|seat=...) still returns the
+    # close whole: that is a read by request, not a door.
+    lived_door: str | None = None
 
     @property
     def month(self) -> str:
@@ -784,6 +793,15 @@ def load_closes(
                 is_protected = is_protected or s_cid in protected_ids
             else:
                 surprised, surprise_superseded = None, True
+        lived_door = None
+        if lived_mod.shows_as_lived(row):
+            lived_door = lived_mod.door_row(row)
+        elif (
+            s_idx is not None
+            and surprises[s_idx][1] in kept
+            and lived_mod.shows_as_lived(surprises[s_idx][2])
+        ):
+            lived_door = lived_mod.door_row(surprises[s_idx][2])
         handed = leaked_h
         handed_corrected = False
         if h_idx is not None:
@@ -808,6 +826,7 @@ def load_closes(
                 handed_corrected=handed_corrected,
                 reflection_locator=_locator(row),
                 surprise_locator=surprise_locator,
+                lived_door=lived_door,
             )
         )
     closes.sort(key=lambda c: (c.when, c.claim_id), reverse=True)
@@ -1369,7 +1388,8 @@ def _distillation_sentence(state: DescentState, now: datetime) -> str:
         )
     undistilled = _undistilled(state)  # every close when no distillate is in force
     tail = (
-        "due: a distillation runs on Anthony's tap (skill close-distill)"
+        # Whose tap: the owner's settings (owner.py, 2026-12-01).
+        f"due: a distillation runs on {read_owner().whose()} tap (skill close-distill)"
         if _is_due(undistilled, now)
         else (
             f"not yet due (due at {DUE_UNDISTILLED} undistilled, or once a month holding one "
@@ -1445,6 +1465,12 @@ def render_descent(
             f"  Newest close, {_edt(newest.when)}, from {seat_txt}: "
             f"{PROTECTED_PREVIEW_NOTICE}; all three parts are withheld."
         )
+    elif newest.lived_door is not None:
+        lines.append(
+            f"  Newest close, {_edt(newest.when)}, from {seat_txt}: a lived entry, "
+            "so its three parts are not printed here."
+        )
+        lines.append(f"    {newest.lived_door}")
     else:
         lines.append(f"  Newest close, {_edt(newest.when)}, from {seat_txt}:")
         lines.append(f"    learned: {_one_line(newest.learned, full_content)}")
@@ -1717,9 +1743,14 @@ def descend(
         state = gather_descent(root, depth="full")
     except (OSError, ValueError) as exc:
         # An unread store is not an empty one: fail closed, loudly.
-        raise ValueError(
-            f"{DESCENT_LABEL}: the close store could not be read ({type(exc).__name__})"
-        ) from exc
+        detail = type(exc).__name__
+        if isinstance(exc, LedgerUnreadable):
+            # A ledger this read folds in (protected.jsonl, supersessions.jsonl)
+            # could not be read whole: say which, by its name under the Stack's
+            # root. Every LedgerUnreadable text names the file by name only,
+            # never a path, so it is passed on (2026-12-02, version 2).
+            detail = f"{detail}: {exc}; the file is under the chronicle folder"
+        raise ValueError(f"{DESCENT_LABEL}: the close store could not be read ({detail})") from exc
 
     if month is None and seat is None and shape is None:
         return _index_view(state, now)

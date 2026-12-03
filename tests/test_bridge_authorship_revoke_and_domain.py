@@ -100,7 +100,7 @@ def _propose(ctx, tool, args):
 def _drain(ctx, tool, args):
     p = _propose(ctx, tool, args)
     approve_pending_write(ctx, p.proposal_id, approved_by="Anthony")
-    commit_pending_write(ctx, p.proposal_id, live=True)
+    commit_pending_write(ctx, p.proposal_id, live=True, committed_by="test-orderer")
     return p
 
 
@@ -143,7 +143,7 @@ def oai_posts(monkeypatch):
 def _oai_drain(oai, tool, args):
     p = oai.create_pending_write(tool, args, source_instance="gpt-5.6-bridge-seat")
     oai.approve_pending_write(p.proposal_id, approved_by="Anthony")
-    oai.commit_pending_write(p.proposal_id, live=True)
+    oai.commit_pending_write(p.proposal_id, live=True, committed_by="test-orderer")
     return p
 
 
@@ -381,7 +381,7 @@ class TestRevokeApproval:
         """That write is already in the chronicle. A queue saying 'rejected'
         over a chronicle saying 'written' is a worse record than no edge."""
         p = self._approved(ctx)
-        commit_pending_write(ctx, p.proposal_id, live=True)
+        commit_pending_write(ctx, p.proposal_id, live=True, committed_by="test-orderer")
         with pytest.raises(ValueError, match="already in the chronicle"):
             reject_pending_write(ctx, p.proposal_id, "r", rejected_by="HQ", revoke_approval=True)
 
@@ -440,7 +440,7 @@ class TestRevokeApprovalOpenAI:
 
     def test_committed_is_never_revocable(self, oai, oai_posts):
         p = self._approved(oai)
-        oai.commit_pending_write(p.proposal_id, live=True)
+        oai.commit_pending_write(p.proposal_id, live=True, committed_by="test-orderer")
         with pytest.raises(ValueError, match="already in the chronicle"):
             oai.reject_pending_write(p.proposal_id, "r", rejected_by="HQ", revoke_approval=True)
 

@@ -396,7 +396,12 @@ class TestTheFunctionContract:
         before = copy.deepcopy(rows)
         out, _w, _u, error = sl.withhold_protected_concerns(rows, root)
         assert rows == before
-        assert error and "protected_index_malformed" in error
+        # One reader (2026-12-02): the shared refusal, naming the file.
+        assert (
+            error
+            and "protected.jsonl under the chronicle folder" in error
+            and "line 1 does not parse" in error
+        )
         assert out[0]["concern"] == sl.WITHHELD_CONCERN
         assert out[0]["reason"] == sl.WITHHELD_CONCERN
         assert out[0]["origin"]["native_id"] == sl.WITHHELD_ORIGIN_FIELD

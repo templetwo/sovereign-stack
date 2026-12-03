@@ -82,6 +82,7 @@ from typing import Any
 
 from sovereign_stack import protected, provenance
 from sovereign_stack.memory import load_entries
+from sovereign_stack.owner import read_owner
 
 # ── Tunables ────────────────────────────────────────────────────────────────
 
@@ -491,9 +492,13 @@ def read_recent_handoffs(
 # ── Prompt assembly ─────────────────────────────────────────────────────────
 
 
-REFLECTOR_PREAMBLE = """\
+# The owner's name is filled in at prompt time from the one reader
+# (sovereign_stack.owner; the owner-everywhere build, 2026-12-01): see
+# reflector_preamble(). The marker is not str.format, so no brace in the text
+# can be misread.
+_REFLECTOR_PREAMBLE_TEMPLATE = """\
 You are a quiet observer reading a chronicle written by AI instances and a
-human researcher (Anthony) over recent days. The chronicle is a structured
+human researcher (<<OWNER>>) over recent days. The chronicle is a structured
 field — entries have domains, layers (ground_truth / hypothesis / open_thread),
 timestamps, and sometimes addressed-letter shapes between sibling instances.
 
@@ -539,6 +544,15 @@ If there is no genuine connection in this window, output exactly:
 {"reflections": []}
 Abstaining is a respected, correct answer.
 """
+
+
+def reflector_preamble(owner=None) -> str:
+    """The reflector's preamble with the owner's name filled in: the owner's
+    own settings give the text as it read before; no owner set gives "the owner
+    of this Stack"."""
+    owner = owner if owner is not None else read_owner()
+    return _REFLECTOR_PREAMBLE_TEMPLATE.replace("<<OWNER>>", owner.who())
+
 
 GOOSE_PREAMBLE = """\
 You are a verification reader — not a pattern-finder, but a gap-finder.
@@ -594,7 +608,7 @@ def build_prompt(
     """
     is_goose = bool(focus and focus.strip().lower() == "goose")
 
-    lines = [GOOSE_PREAMBLE if is_goose else REFLECTOR_PREAMBLE]
+    lines = [GOOSE_PREAMBLE if is_goose else reflector_preamble()]
 
     # ── Ack history (standard mode only) ────────────────────────────────────
     if not is_goose:

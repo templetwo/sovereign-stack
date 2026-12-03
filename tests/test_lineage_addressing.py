@@ -522,7 +522,9 @@ def test_the_arrival_state_letter_count_uses_that_walk(
     )
     from sovereign_stack.arrival_state import render_foyer
 
-    assert "Deferred to the full boot: 1 lineage letters" in render_foyer(state)
+    # The runway (2026-12-01) prints the letters this reader may read (the
+    # walk's number is kept for its degrade); the hidden backup is in neither.
+    assert "Lineage letters you may read: 1 (your line 0, the house's 1)" in render_foyer(state)
 
 
 # ── to_self reads ONE directory: the merge branch must not fire there ────────

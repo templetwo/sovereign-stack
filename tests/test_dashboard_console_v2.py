@@ -95,7 +95,18 @@ PHASE2_KEYS = ["honk_counts", "hq_panel"]
 # tests/test_dashboard_halts_open.py.
 HALTS_KEYS = ["halts_open", "halts_open_source"]
 
-SNAPSHOT_KEYS = LEGACY_KEYS + V2_KEYS + INDEX_KEYS + PHASE2_KEYS + HALTS_KEYS
+# Key 24 (2026-12-01): Sovereign Stack time, the header's
+# clock. Appended, never inserted. Pinned in tests/test_dashboard_console_truth.py.
+STACK_TIME_KEYS = ["stack_time"]
+
+# Keys 25 to 28 (2026-12-02, version 2 console D1, D2, D3): what is running, the
+# snapshot's contract number, governance, seats. Appended, never inserted.
+# Pinned in tests/test_dashboard_v2_build.py.
+V2_BUILD_KEYS = ["running", "schema_version", "governance", "seats"]
+
+SNAPSHOT_KEYS = (
+    LEGACY_KEYS + V2_KEYS + INDEX_KEYS + PHASE2_KEYS + HALTS_KEYS + STACK_TIME_KEYS + V2_BUILD_KEYS
+)
 
 
 @pytest.fixture(autouse=True)

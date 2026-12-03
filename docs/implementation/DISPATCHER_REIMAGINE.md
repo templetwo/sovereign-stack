@@ -1,3 +1,4 @@
+> **Replaced.** This May 2026 dispatcher design was never built. On 2026-10-22 it was retired in favour of `docs/superpowers/specs/2026-10-21-next-phase-design.md` (section 3, non-goals; section 8, decision 4). Kept as history: nothing below this line was changed.
 # DISPATCHER_REIMAGINE
 
 A unified Sonnet-mediated dispatcher for routing decisions over chronicle and comms data, with the existing daemons preserved as templated enactors.

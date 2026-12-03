@@ -605,7 +605,8 @@ class TestP1ProducerSeparationIsAnActorCheck:
         assert "'owner' is not an accepted argument" in refused["error"]
         assert out["ok"] is True
         assert out["row"]["closed_by"] == "seat:spiral_20260906_000000"
-        assert out["row"]["owner"] == "watch-2/3", "assignment is not the actor"
+        # sl.NOBODY: the default owner since version 2 (2026-12-02)
+        assert out["row"]["owner"] == sl.NOBODY, "assignment is not the actor"
 
     def test_producer_self_close_is_refused_on_the_server_known_identity(self, tmp_sovereign_root):
         root = tmp_sovereign_root

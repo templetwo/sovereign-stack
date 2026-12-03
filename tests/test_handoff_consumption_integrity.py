@@ -256,7 +256,10 @@ class TestConsumedCountReporting:
         )
         assert state.consumed_handoffs_count == 1
         text = render_full(state)
-        assert "1 handoff(s) exist in the archive, already consumed" in text
+        # Worded by the runway (2026-12-01): the old line said "already
+        # consumed — not shown here", a mechanism the 2026-08-31 ledger retired.
+        assert "1 handoff(s) on disk carry a pre-ledger consumed_at stamp" in text
+        assert "Absence here is not evidence none were ever written" in text
         assert "Absence here is not evidence none were ever written" in text
 
     def test_build_arrival_state_omits_archive_line_when_truly_empty(self, tmp_path):
@@ -288,7 +291,7 @@ class TestConsumedCountReporting:
         assert state.consumed_handoffs_count == 0
         text = render_full(state)
         assert "already consumed" not in text
-        assert "Either fresh start or previous instances didn't leave notes" in text
+        assert "Either a fresh start, or you have signed every one" in text
 
     def test_build_arrival_state_reports_truncation_past_the_cap(self, tmp_path):
         """The follow-on gap the advisor caught: unconsumed() caps at 20.

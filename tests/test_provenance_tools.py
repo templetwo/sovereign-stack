@@ -376,6 +376,14 @@ def test_divergence_detected_on_breadcrumb_the_ledger_lacks(tmp_path):
     phantom_id = "b" * 64
     successor = _entry(content="claims a supersession the ledger lacks", supersedes=[phantom_id])
     succ_id = _add_insight(root, successor)
+    # A PRESENT, readable ledger that lacks the link (record honesty,
+    # 2026-12-01): with NO ledger file at all the breadcrumb is the sign of a
+    # missing ledger, and inspect_claim then answers "undetermined" rather
+    # than "divergent" (pinned in tests/test_ledger_note_surfaces.py).
+    prov.append_supersession(
+        _ledger(root),
+        prov.build_supersession_record(action="retire", superseded_id="c" * 64),
+    )
     report = _inspect(root, succ_id)
     assert report["ledger_vs_breadcrumb"] == "divergent"
     assert report["entry"]["supersedes"] == [phantom_id]  # raw breadcrumb stays visible

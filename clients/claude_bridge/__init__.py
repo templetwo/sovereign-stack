@@ -23,9 +23,11 @@ On import:
 
 from pathlib import Path
 
+from sovereign_stack.provenance import default_sovereign_root
+
 from bridge_core import SubstrateIdentity, register_substrate
 
-_SOVEREIGN_ROOT = Path.home() / ".sovereign" / "claude_bridge"
+_SOVEREIGN_ROOT = default_sovereign_root() / "claude_bridge"
 
 CLAUDE_IDENTITY = SubstrateIdentity(
     substrate="claude-ai-bridge",

@@ -491,8 +491,9 @@ class TestSnapshotIntegration:
         assert list(snapshot.keys())[18] == "open_threads_index"
         # 2026-11-14: halts_open and halts_open_source appended as 22 and 23.
         assert list(snapshot.keys())[19:21] == ["honk_counts", "hq_panel"]
-        assert list(snapshot.keys())[21:] == ["halts_open", "halts_open_source"]
-        assert len(snapshot) == 23
+        # 2026-12-01: stack_time appended as 24; 2026-12-02: the version 2
+        # console keys after it (pinned in tests/test_dashboard_v2_build.py).
+        assert list(snapshot.keys())[21:24] == ["halts_open", "halts_open_source", "stack_time"]
 
     def test_bare_root_yields_the_absent_envelope_not_none(self, isolated_snapshot):
         """The one key that answers absence with content. Fails on unfixed
@@ -507,7 +508,9 @@ class TestSnapshotIntegration:
         assert snapshot["open_threads_index"]["status"] == "absent"
         # The other keys keep rendering — that is the actual requirement (21 since Phase 2,
         # 23 since the halts_open pair of 2026-11-14).
-        assert len(snapshot) == 23  # 21 + halts_open pair (2026-11-14)
+        # 21 + halts_open pair (2026-11-14) + stack_time (2026-12-01)
+        # + running, schema_version, governance, seats (2026-12-02)
+        assert len(snapshot) == 28
         assert isinstance(snapshot["feed"], list)
         assert isinstance(snapshot["unacked_honks"], int)
 
@@ -522,7 +525,9 @@ class TestSnapshotIntegration:
         monkeypatch.setattr(readers, "read_open_threads_index", boom)
         snapshot = web.build_snapshot()
         assert snapshot["open_threads_index"] is None
-        assert len(snapshot) == 23  # 21 + halts_open pair (2026-11-14)
+        # 21 + halts_open pair (2026-11-14) + stack_time (2026-12-01)
+        # + running, schema_version, governance, seats (2026-12-02)
+        assert len(snapshot) == 28
 
     def test_populated_root_reaches_the_snapshot(self, isolated_snapshot):
         _write_index(isolated_snapshot, _fixture_payload())

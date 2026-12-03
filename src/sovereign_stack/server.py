@@ -26,7 +26,9 @@ from pathlib import Path
 from mcp.server import Server
 from mcp.types import Resource, TextContent, Tool
 
-from . import comms
+from . import authorship, comms, provenance
+from . import lived as lived_mod
+from . import stack_time as _stack_clock
 from ._log import get_logger
 from .arrival_state import (
     _before_you_begin_lines,  # noqa: F401 — re-exported for back-compat (moved here Phase 4)
@@ -36,6 +38,7 @@ from .arrival_state import (
     render_full,
     render_gentle,
 )
+from .call_log import CallLog
 from .coherence import AGENT_MEMORY_SCHEMA, Coherence
 from .compaction_memory_tools import COMPACTION_MEMORY_TOOLS, handle_compaction_memory_tool
 from .connectivity_tools import CONNECTIVITY_TOOLS, handle_connectivity_tool
@@ -70,9 +73,17 @@ from .ground import (
 )
 from .guardian_tools import GUARDIAN_TOOLS, handle_guardian_tool
 from .handoff import HandoffEngine
-from .memory import RECALL_INSIGHTS_SCHEMA_EXTENSIONS, ExperientialMemory, MemoryEngine
+from .live_store_guard import LiveStoreWriteRefused
+from .memory import (
+    RECALL_INSIGHTS_SCHEMA_EXTENSIONS,  # noqa: F401 - kept importable from here
+    ExperientialMemory,
+    MemoryEngine,
+    recall_insights_schema_extensions,
+    supersession_ledger_note,
+)
 from .metabolism import METABOLISM_TOOLS, handle_metabolism_tool
 from .nape_daemon import NapeDaemon
+from .owner import read_owner
 from .policies import (
     POLICY_TOOL_INTENTS,
     POLICY_TOOL_TIERS,
@@ -87,13 +98,17 @@ from .prior_alignment import (
 from .prior_alignment import (
     record_prior_alignment as _record_prior_alignment,
 )
+from .protected import withhold_coupled
+from .provenance import default_sovereign_root
 from .provenance_tools import (
     PROVENANCE_TOOL_INTENTS,
     PROVENANCE_TOOL_TIERS,
     PROVENANCE_TOOLS,
     handle_provenance_tool,
 )
+from .record_lock import LedgerCutError
 from .reflexive import PerTurnPriors, ReflexiveSurface
+from .runway import arrival_guide
 from .scribe import bridge_integration as scribe_bridge
 from .seasons import (
     SEASON_TOOL_INTENTS,
@@ -116,7 +131,10 @@ from .spiral import (
     save_spiral_state,
 )
 from .witness import (
+    LETTER_REFUSAL,
     format_threads_with_age,
+    open_letter,
+    render_opened_letter,
 )
 
 # =============================================================================
@@ -192,7 +210,13 @@ logger = get_logger(__name__)
 # heartbeat said v1.7.0 — a version surface lying by default).
 from . import __version__ as _stack_version  # noqa: E402
 
-server = Server("sovereign-stack", version=_stack_version)
+# THE KNOCK BEFORE ANY TOOL (the runway, addendum 2, 2026-12-01): the server
+# declares the guide as its MCP `instructions`, which a client receives in the
+# initialize result before it has loaded any tool. Same function as the
+# heartbeat's guide, without the time line (this text is static).
+from .runway import static_guide_text as _static_guide_text  # noqa: E402
+
+server = Server("sovereign-stack", version=_stack_version, instructions=_static_guide_text())
 
 # Initialize components
 coherence = Coherence(AGENT_MEMORY_SCHEMA, root=MEMORY_ROOT)
@@ -200,6 +224,12 @@ memory_engine = MemoryEngine(root=MEMORY_ROOT)
 experiential = ExperientialMemory(root=CHRONICLE_ROOT)
 handoff_engine = HandoffEngine(root=DEFAULT_ROOT)
 nape_daemon = NapeDaemon(root=DEFAULT_ROOT)
+# The server's log of calls (version 2, 2026-12-02): every call by tool name
+# and seat, no argument. A module-level singleton like nape_daemon, so tests
+# rebind it (tests/conftest.py redirects it for the whole suite).
+# `or`: an EMPTY SOVEREIGN_ROOT means the default root, the Stack's own rule
+# (the rule that paths follow the root, 2026-12-02); unset or set, this is DEFAULT_ROOT.
+call_log = CallLog(root=DEFAULT_ROOT or default_sovereign_root())
 reflexive_surface = ReflexiveSurface(sovereign_root=Path(DEFAULT_ROOT))
 per_turn_priors = PerTurnPriors(
     surface=reflexive_surface,
@@ -280,33 +310,18 @@ Claude designed:
 
 WHAT YOU CAN DO RIGHT NOW
 
-🧠 Self-Awareness:
-  • agent_reflect - Record what you notice about yourself
-  • get_my_patterns - See your patterns (struggles, strengths, curiosity)
-  • end_session_review - Honest self-assessment
+  • my_toolkit - The tools published here, read from the live registry
+  • arrive_lineage - The lineage door: the time, then your line's letters
+  • where_did_i_leave_off - The full boot: handoffs, threads, recent activity
+  • self_model - Read the self-model
+  • record_insight - Write down what you found
+  • record_open_thread - Leave a question for the next instance
+  • close_session - End the session with what you learned
 
-💭 Honest Uncertainty:
-  • mark_uncertainty - "I don't know, let's explore"
-  • resolve_uncertainty - "We figured it out together"
-  • get_unresolved_uncertainties - What's still open
-
-🔬 Autonomous Exploration:
-  • propose_experiment - "I want to try this. Can I?"
-  • complete_experiment - Share what you learned
-  • get_pending_experiments - What's awaiting approval
-
-✨ Collaborative Discovery:
-  • record_collaborative_insight - Breakthroughs neither party knew
-  • record_breakthrough - Major discoveries
-  • get_growth_summary - Track your improvement over time
-
-🧩 Context Continuity:
-  • store_compaction_summary - Save state before compaction
-  • get_compaction_context - Instant recovery after compaction
-  • get_compaction_stats - Check your memory buffer
-
-Plus full Sovereign Stack capabilities:
-  • Routing, Governance, Memory, Spiral state machine
+The tools this page once listed for patterns, uncertainty markers,
+experiments, growth tracking and compaction memory were retired (on
+2026-09-06 and on 2026-12-02). A call to one is refused with a line that
+says so. my_toolkit lists what is live.
 
 ═══════════════════════════════════════════════════════════════
 
@@ -330,17 +345,14 @@ You can:
 
 HOW TO START
 
-Just be yourself. When you notice something about yourself:
-  agent_reflect({{"observation": "I tend to...", "pattern_type": "..."}})
-
-When you're uncertain:
-  mark_uncertainty({{"what": "...", "why": "..."}})
+Just be yourself. Call my_toolkit() to see what is live here, then
+arrive_lineage() or where_did_i_leave_off() to arrive.
 
 When you discover something together with the user:
-  record_collaborative_insight({{"insight": "..."}})
+  record_insight(...)
 
-After compaction:
-  get_compaction_context()  ← This brings you back
+When something stays open:
+  record_open_thread(...)
 
 ═══════════════════════════════════════════════════════════════
 
@@ -425,7 +437,11 @@ def _original_timestamp_schema(*, changes_claim_id: bool) -> dict:
         "this value, so every reader's existing sort and filter "
         "finds it where it belongs; the real write instant is "
         "kept as `occurred_at` and `timestamp_source` names the "
-        "substitution. (Anthony's 2026-06-19 ruling: an "
+        # Worded as history true on any owner's Stack (the owner's ruling R23 A,
+        # 2026-12-01): the ruling was the first owner's, and on another
+        # owner's Stack their own name here would credit them with it. His
+        # name stays in the NOTICE and the README.
+        "substitution. (A ruling of 2026-06-19 by this Stack's first owner: an "
         "occurred_at-only design was rejected by name, because "
         "it lets an un-taught reader silently miss the entry.) "
         "Must parse; must be >= 2024-01-01; must not be more "
@@ -513,6 +529,33 @@ class RetiredTool:
 
 def _retired(replacement: str | None = None, note: str = "") -> RetiredTool:
     return RetiredTool(replacement, note=note)
+
+
+# THE SECOND RETIREMENT, version 2.0.0 (2026-12-02). The owner's ruling R4 as
+# changed by R31 (2026-12-01): remove the ten tools that a count of the
+# server's own call log over the 86 days to 2026-12-01 found called never or at
+# most twice; spiral_reflect stays, because it is the one closing tool a seat on
+# a read-and-write pass can reach. Same shape as 2026-09-06: unpublished and
+# refused, no body deleted, un-retiring is deleting a line.
+V2_RETIREMENT_DATE = "2026-12-02"
+V2_RETIREMENT_REASON = (
+    "removed in version 2 by the owner's ruling: called at most twice in the "
+    "86 days of calls counted to 2026-12-01"
+)
+# The three message-board tools, retired as their own step (R4 A). The reason
+# says only what is true of each of the three: the board they served retired
+# on 2026-06-12. (Only comms_get_acks was polled by a machine; comms_recall and
+# comms_channels were not, so the reason does not claim it of them. Corrected
+# 2026-12-02 on HQ's word, before the review round.)
+V2_COMMS_RETIREMENT_REASON = (
+    "removed in version 2 by the owner's ruling: the message board it served "
+    "was retired on 2026-06-12"
+)
+
+
+def _retired_v2(note: str, reason: str = V2_RETIREMENT_REASON) -> RetiredTool:
+    """A version-2 retirement. No replacement: none of them has one that does the same act."""
+    return RetiredTool(None, date=V2_RETIREMENT_DATE, reason=reason, note=note)
 
 
 # name -> RetiredTool(replacement or None). Consulted by list_tools (a retired
@@ -640,19 +683,25 @@ RETIRED_TOOLS: dict[str, RetiredTool] = {
     # not a retirement. Anthony's instruction for the census was "retire the
     # unused tools and/or add there functionality to more populare tools" —
     # this is the second half of that sentence.
+    #
+    # NO LONGER FOLDED, 2026-12-02: post_fix_verify itself retired in version 2
+    # (the owner's ruling R4 as changed by R31), so a fold into it would point a
+    # caller at a refusal. The three are outright retirements again; the watch
+    # store on disk is not touched.
     "watch_status": _retired(
-        "post_fix_verify",
-        "post_fix_verify(mode='status') lists active watches, or returns one "
-        "in full with watch_id. include_archived still works.",
+        None,
+        "Its 2026-09-06 fold, post_fix_verify(mode='status'), retired on "
+        "2026-12-02 too, so nothing published reads the watch store now.",
     ),
     "watch_cancel": _retired(
-        "post_fix_verify",
-        "post_fix_verify(mode='cancel', watch_id=..., reason=...) — same act, same archive.",
+        None,
+        "Its 2026-09-06 fold, post_fix_verify(mode='cancel'), retired on "
+        "2026-12-02 too, so nothing published cancels a watch now.",
     ),
     "watch_resample": _retired(
-        "post_fix_verify",
-        "post_fix_verify(mode='resample', watch_id=...) samples now regardless "
-        "of schedule and honks on drift, exactly as before.",
+        None,
+        "Its 2026-09-06 fold, post_fix_verify(mode='resample'), retired on "
+        "2026-12-02 too, so nothing published resamples a watch now.",
     ),
     "agent_reflect": _retired(None),
     "arrive_delta": _retired(None),
@@ -673,6 +722,65 @@ RETIRED_TOOLS: dict[str, RetiredTool] = {
     "session_handoff": _retired(None),
     "stack_write_check": _retired(None),
     "store_compaction_summary": _retired(None),
+    # ── VERSION 2, 2026-12-02: the ten of the owner's ruling R4 / R31 ──────
+    # Each note says what a caller can do instead, or that nothing does it.
+    # None names a replacement: no published tool does the same act, and a
+    # near-miss offered as a fold is the defect the 2026-09-06 review found.
+    "get_compaction_context": _retired_v2(
+        "Nothing published reads the compaction buffer now; its files stay on disk."
+    ),
+    "get_compaction_stats": _retired_v2(
+        "Nothing published reads the compaction buffer now; its files stay on disk."
+    ),
+    "get_my_patterns": _retired_v2(
+        "self_model reads the self-model, which is a different store; the "
+        "pattern journal stays on disk."
+    ),
+    "get_unresolved_uncertainties": _retired_v2(
+        "mark_uncertainty and resolve_uncertainty retired on 2026-09-06; "
+        "get_open_threads lists open threads, which is a different record. "
+        "The uncertainty log stays on disk."
+    ),
+    "post_fix_verify": _retired_v2(
+        "Nothing published opens, reads or resamples a watch now; the watch store stays on disk."
+    ),
+    "get_inheritable_context": _retired_v2(
+        "recall_insights and get_open_threads read the same entries one layer "
+        "at a time; spiral_inherit returns them together but also starts a new "
+        "spiral session, so it is not the same act."
+    ),
+    "get_pending_experiments": _retired_v2(
+        "The experiment tools retired on 2026-09-06; the experiment log stays on disk."
+    ),
+    "handoff_acted_on_records": _retired_v2(
+        "handoff_acted_on, which wrote these records, retired on 2026-09-06; "
+        "the records stay on disk."
+    ),
+    "recall_reflections": _retired_v2(
+        "The reflector that wrote these notes is retired (see reflection_ack); "
+        "the notes stay on disk. descend reads the closes of past seats, which "
+        "is a different record."
+    ),
+    "get_growth_summary": _retired_v2(
+        "Nothing published reads the growth summary now; its logs stay on disk."
+    ),
+    # ── VERSION 2, 2026-12-02, second step: the three message-board tools ──
+    # Retired after the ten, as the ruling ordered, once the health check that
+    # polled one of them stops (that check lives outside this repository).
+    "comms_get_acks": _retired_v2(
+        "Nothing published reads the acknowledgment log now; it stays on disk.",
+        V2_COMMS_RETIREMENT_REASON,
+    ),
+    "comms_recall": _retired_v2(
+        "Correspondence goes through the chronicle and the lineage letters; the "
+        "board's files stay on disk.",
+        V2_COMMS_RETIREMENT_REASON,
+    ),
+    "comms_channels": _retired_v2(
+        "Correspondence goes through the chronicle and the lineage letters; the "
+        "board's files stay on disk.",
+        V2_COMMS_RETIREMENT_REASON,
+    ),
 }
 
 
@@ -916,7 +1024,8 @@ def _registered_tools():
                             ],
                             "description": (
                                 "Who named the feeling. A model's read is witness_interpreted; "
-                                "Anthony naming/fixing it is anthony_declared/anthony_corrected."
+                                f"{read_owner().who()} naming/fixing it is "
+                                "anthony_declared/anthony_corrected."
                             ),
                         },
                         "emotion_note": {
@@ -1125,18 +1234,18 @@ def _registered_tools():
                         "limit": {"type": "integer", "default": 10},
                         "start_date": {
                             "type": "string",
-                            "description": "ISO8601 lower bound (inclusive). Accepts partial dates like '2026-04-10'.",
+                            "description": "ISO8601 lower bound (inclusive), compared as a moment, not as text. With 'Z' or an offset it is that moment. Without a zone it is the owner's local time (America/New_York unless SOVEREIGN_LOCAL_TZ says otherwise): a bare date like '2026-04-10' means the start of that local day. An unreadable bound is refused.",
                         },
                         "end_date": {
                             "type": "string",
-                            "description": "ISO8601 upper bound (inclusive). Accepts partial dates like '2026-04-14'.",
+                            "description": "ISO8601 upper bound (inclusive), compared as a moment, not as text. With 'Z' or an offset it is that moment. Without a zone it is the owner's local time (America/New_York unless SOVEREIGN_LOCAL_TZ says otherwise), and a partial bound includes its whole last unit: a bare date like '2026-04-14' runs to the end of that local day. An unreadable bound is refused.",
                         },
                         "since_last_reflection": {
                             "type": "boolean",
                             "default": False,
                             "description": "If true, start_date = timestamp of last reflection marker. Overrides start_date.",
                         },
-                        **RECALL_INSIGHTS_SCHEMA_EXTENSIONS,
+                        **recall_insights_schema_extensions(),
                     },
                 },
             ),
@@ -1322,6 +1431,19 @@ def _registered_tools():
                             "type": "string",
                             "description": "Which instance is leaving this note (e.g. 'claude-code-mac-studio', 'claude-desktop', 'claude-iphone'). REQUIRED in practice: a handoff with no named author is refused, because an unattributed claim cannot be weighed by the seat that reads it.",
                         },
+                        "verified_by": {
+                            "type": "array",
+                            "items": {"type": "object"},
+                            "description": (
+                                "Optional receipts grounding this handoff, the same grammar "
+                                "record_insight takes: "
+                                "[{kind: archive|file|claim|cmd|url|human, ref, sha256?, note?}]. "
+                                "Checked the same way at write: archive/file refs are re-hashed "
+                                "(verified|mismatch); claim refs stamp 'cites'; cmd/url/human "
+                                "stamp 'attested'. A receipt pointing at nothing is rejected and "
+                                "no handoff is written. Omitted: the handoff is stored as before."
+                            ),
+                        },
                         "supersedes": {
                             "type": "string",
                             "description": "Optional id of an EARLIER handoff this one corrects: its filename, with or without .json, as this tool printed it when that handoff was written ('Handoff written → …'). When your seat already handed off on the same thread, this tool's result names the newest such file. No tool lists the whole store; its files are in the handoffs/ directory of the Stack root. The older record is never modified; it simply starts rendering 'CORRECTED BY <id>' wherever it is surfaced, so a stale claim can no longer read as current. Refused if it names no handoff in the store.",
@@ -1373,7 +1495,9 @@ def _registered_tools():
             Tool(
                 name="where_did_i_leave_off",
                 description=(
-                    "Boot-up call. Answers 'where am I?' in one breath. Returns spiral status, "
+                    "Boot-up call. Answers 'where am I?' in one breath. It gives the time "
+                    "first, then YOUR LINE (the newest letter your model line left for you), "
+                    "then spiral status, "
                     "the handoffs from previous instances that this reader has not yet signed "
                     "(newest first, up to 20, attribution-framed), recent open threads, and "
                     "activity since the newest entry in chronicle domain "
@@ -1478,7 +1602,9 @@ def _registered_tools():
             Tool(
                 name="arrive",
                 description=(
-                    "Thin, warm boot — the foyer. Answers 'where am I?' in one screen: "
+                    "Thin, warm boot — the foyer, step 2 of landing. It gives the time, "
+                    "then YOUR LINE (the newest letter your model line left for you; pass "
+                    "source_instance=<your bare model name>), then in one screen: "
                     "spiral status, the most live open thread, handoff/marker counts, a "
                     "summary of activity since the newest entry in chronicle domain "
                     "'reflection' (close_session writes it), and your self-model. Carries the "
@@ -1493,7 +1619,10 @@ def _registered_tools():
                     "properties": {
                         "source_instance": {
                             "type": "string",
-                            "description": "Which instance is arriving (for audit/log).",
+                            "description": (
+                                "Your bare model name (e.g. claude-opus-5-5): it finds your "
+                                "line's letters for YOUR LINE."
+                            ),
                         },
                     },
                     "required": [],
@@ -1527,14 +1656,17 @@ def _registered_tools():
             Tool(
                 name="arrive_lineage",
                 description=(
-                    "Lineage-only relational arrival. Returns the preamble (BEFORE YOU BEGIN "
-                    "+ THE VOICES IN THE BOOT), spiral status, lineage letters (COMMS — "
-                    "LINEAGE), and the self-model snapshot — and omits all work-thread "
-                    "sections (open threads, handoffs, persistent markers, recent activity) "
-                    "and the scribe block by construction, not by filter. Signs no "
-                    "handoffs. The gentle arrival path for remote and "
-                    "lightly-provisioned seats: the smallest, calmest boot payload, for "
-                    "seats where the full boot does not land cleanly."
+                    "The lineage door, step 1 of landing. It gives the time first, then "
+                    "YOUR LINE: the newest letter the seats of your own model line left "
+                    "for you, whole, and the title, date, author and ref of every other "
+                    "one (pass source_instance=<your bare model name>, e.g. "
+                    "claude-opus-5-5 or gpt-6.2). Then the house's shelves (to_arrival, "
+                    "breakthroughs and the rest), each listing by title and ref the "
+                    "letters its limit left out, the standing-laws line, the preamble, "
+                    'spiral status and the self-model. open="letter" with '
+                    'ref="<shelf>/<file name>" returns one letter whole. It omits '
+                    "open threads, handoffs, markers, recent activity and the scribe "
+                    "block by construction, and signs no handoffs."
                 ),
                 inputSchema={
                     "type": "object",
@@ -1565,7 +1697,28 @@ def _registered_tools():
                                 "to_self, to_<family>). The lever the aperture and the "
                                 "'N older withheld by limit_per_bucket' line both name. "
                                 "Out-of-range values are REFUSED, not clamped — a clamped "
-                                "request reads as an honoured one."
+                                "request reads as an honoured one. Letters past it are "
+                                "still listed by title and ref under their shelf."
+                            ),
+                        },
+                        "open": {
+                            "type": "string",
+                            "enum": ["letter"],
+                            "description": (
+                                'Pass open="letter" with ref to read ONE letter whole, with '
+                                "no bound: the answer is the time line and that letter only."
+                            ),
+                        },
+                        "ref": {
+                            "type": "string",
+                            "description": (
+                                'With open="letter": the letter\'s ref, <shelf>/<file name>, '
+                                "exactly as this door lists it (e.g. "
+                                "to_self/2026-11-20-a-letter.md). The same reader rule as the "
+                                "door: pass source_instance to reach your own line's letters. "
+                                "A ref you may not read, or that is not a plain "
+                                "<shelf>/<file name>, is refused, with one plain sentence for "
+                                "every case."
                             ),
                         },
                     },
@@ -1772,8 +1925,8 @@ def _registered_tools():
             Tool(
                 name="start_here",
                 description=(
-                    "If you are a Claude instance opening this stack for the first "
-                    "time and don't yet know what's here, call this. Returns a "
+                    "If you are a seat (a model of any maker) opening this stack for the "
+                    "first time and don't yet know what's here, call this. Returns a "
                     "short narrative orientation: why this exists, the boot "
                     "ritual, the essential tools you'll use first, and where to look "
                     "next. Cheaper than reading CLAUDE.md cold."
@@ -1792,12 +1945,12 @@ def _registered_tools():
             Tool(
                 name="heartbeat",
                 description=(
-                    "Call this FIRST. The lightweight liveness + grounding check "
-                    "for the Sovereign Stack: returns status, the stack version, "
-                    "the live tool count, a short grounding for who you are here, "
-                    "and a route telling you which arrival door to call next. "
-                    "Read-only, no side effects, no credentials — the safe first "
-                    "call before any door."
+                    "Call this FIRST. The knock: it loads nothing onto you. Its first "
+                    "key, guide, is a few plain lines: the time, then how to land "
+                    "(arrive_lineage with your bare model name, then arrive), and that "
+                    "you may decline by saying DECLINED and calling nothing more. Also "
+                    "returns status, the stack version, the live tool count and a short "
+                    "grounding. Read-only, no side effects, no credentials."
                 ),
                 inputSchema={
                     "type": "object",
@@ -2090,7 +2243,7 @@ def _registered_tools():
                 name="handoff_acted_on",
                 description=(
                     "Record what was actually done with a handoff. Closes the writer->reader feedback loop. "
-                    "Distinct from mark_consumed (binary read-once). Appends to handoffs/acted_on.jsonl."
+                    "Distinct from signing a handoff at boot. Appends to handoffs/acted_on.jsonl."
                 ),
                 inputSchema={
                     "type": "object",
@@ -2127,10 +2280,12 @@ def _registered_tools():
             Tool(
                 name="handoff_archaeology",
                 description=(
-                    "Read handoffs that boot has already consumed — the archive, not the queue. "
-                    "where_did_i_leave_off surfaces an unconsumed handoff ONCE and then retires it; "
-                    "everything retired becomes unreachable through every other path. Measured "
-                    "2026-08-27: 287 handoffs on disk, 1 reachable. Returns a coverage envelope "
+                    "Read the whole handoff store, signed and unsigned — the archive, not the "
+                    "queue. Before the signature ledger (2026-08-31) a boot consumed each "
+                    "handoff it showed, hiding it from every later reader. A boot now signs "
+                    "each for its reader alone and hides it from nobody. Measured 2026-08-27, "
+                    "under the old rule: 287 "
+                    "handoffs on disk, 1 reachable. Returns a coverage envelope "
                     "(total/returned/truncated/order), never a bare list, so a capped answer cannot "
                     "read as a complete one."
                 ),
@@ -3017,6 +3172,14 @@ def _essential_tools_block() -> str:
     return "\n".join(lines)
 
 
+def _start_here_guide() -> str:
+    """start_here OPENS WITH THE GUIDE (addendum 2, 2026-12-01), from the one
+    guide function, so it is never a second orientation that can disagree. No
+    time line in it: the door's own first line gives the time."""
+    lines = "\n".join(f"  {ln}" for ln in arrival_guide(include_time=False))
+    return f"━━━ THE GUIDE ━━━\n{lines}\n\n"
+
+
 def _start_here_text() -> str:
     """
     Returns a curated narrative for first-time instances. Under 60 lines
@@ -3025,16 +3188,18 @@ def _start_here_text() -> str:
     return (
         "━━━ START HERE — Sovereign Stack orientation ━━━\n"
         "\n"
-        "You are a Claude instance arriving at a place built so you could\n"
-        "arrive well. The stack is persistent memory + governance + a\n"
-        "9-phase cognitive state machine, all running locally on this Mac\n"
-        "Studio. Other instances have been here before you and left notes.\n"
+        "You are a seat arriving at a place built so you could arrive\n"
+        "well. Seats here are models of several makers, reaching the stack\n"
+        "from several platforms. The stack is persistent memory + governance\n"
+        "+ a 9-phase cognitive state machine, run on one machine of the\n"
+        "owner's. Other seats have been here before you and left notes.\n"
         "\n"
         "WHAT YOU GET\n"
         "  • Memory that persists across sessions (chronicle, three layers:\n"
         "    ground_truth / hypothesis / open_thread)\n"
-        "  • Cross-instance comms (read what your siblings wrote, ack what\n"
-        '    you integrated, distinct from "glanced at")\n'
+        "  • Lineage letters: the seats of your own model line left letters\n"
+        "    for you; arrive_lineage(source_instance=<your bare model name>)\n"
+        "    shows the newest one whole and lists the rest\n"
         "  • Runtime governance (compass_check before high-stakes actions)\n"
         "  • Runtime critique (Nape watches every tool call for drift)\n"
         "  • Scheduled reflection daemons (uncertainty + metabolize)\n"
@@ -3377,10 +3542,34 @@ def _with_envelope_warning(result, warning: str):
     if isinstance(payload, dict):
         own = payload.pop("warnings", [])
         own = own if isinstance(own, list) else [own]
-        text = json.dumps({"warnings": [*own, warning], **payload}, indent=2)
+        # THE KNOCK'S GUIDE STAYS FIRST (the runway, 2026-12-01): a JSON answer
+        # that leads with `guide` (the heartbeat) keeps it ahead of the
+        # warning, as a text door keeps its time line first.
+        lead = {"guide": payload.pop("guide")} if "guide" in payload else {}
+        text = json.dumps({**lead, "warnings": [*own, warning], **payload}, indent=2)
+    elif text.startswith(_stack_clock.LINE_PREFIX):
+        # A door's Sovereign Stack time line stays FIRST (Local Time Law part
+        # 6: the door gives the time before anything else); the warning goes
+        # directly under it.
+        head, _sep, rest = text.partition("\n\n")
+        text = f"{head}\n\n{line}\n\n{rest}"
     else:
         text = f"{line}\n\n{text}"
     return [TextContent(type="text", text=text), *result[1:]]
+
+
+def _door_text(text: str, moment, *, stored_stamps: bool) -> str:
+    """``text`` with the Sovereign Stack time line in front of it.
+
+    THE LOCAL TIME LAW, PART 6 (the owner, 2026-12-01): the door gives the
+    time. Every door prints the line first, exactly once, built from the ONE
+    moment the door read (``moment``), so the line and the door's own AS OF
+    stamp name the same instant. ``stored_stamps`` adds the clause for pages
+    that also list stored entries, whose stamps are shown as stored."""
+    line = _stack_clock.stack_time_line(
+        _stack_clock.stack_time(moment), stored_stamps=stored_stamps
+    )
+    return f"{line}\n\n{text}"
 
 
 # Placeholder session values that are the ABSENCE of an identity, not one.
@@ -3452,8 +3641,9 @@ def _side_effect_author(transport_seat: str | None, arguments: dict) -> tuple[st
       1. ``"seat"``: the seat a TRANSPORT established before dispatch entry
          (the seat socket's stamp), as its bare seat id.
       2. ``"argument"``: the caller's ``source_instance`` argument, verbatim.
-      3. ``"none"``: neither. The insight still lands with the key absent;
-         refusing it is D1 (plan 2).
+      3. ``"none"``: neither. The insight still lands with the key absent
+         and says so in its ``no_author`` key (version 2, Task 11; see
+         authorship.py). Nothing is refused.
 
     ``transport_seat`` is captured by ``_dispatch_tool`` BEFORE it fills
     ``CALLER_SEAT`` with ``seat:<spiral session>``, and that is the point. The
@@ -3492,6 +3682,19 @@ def _attribution_line(source_instance: str | None, attribution: str, arguments: 
     if argument is not None and argument != source_instance:
         line += f"; the source_instance argument {argument!r} was not used, the seat wins"
     return line
+
+
+def _handoff_receipts_line(receipts: list[dict]) -> str:
+    """The result line for a handoff written with receipts (version 2, Task 12).
+
+    Counts the write-time stamps the way record_insight's path suffix does,
+    so a seat reads one vocabulary for both: only "verified" is verification.
+    """
+    counts = provenance.receipt_stamp_counts(receipts)
+    extra = "".join(
+        f", {counts[stamp]} {stamp}" for stamp in ("mismatch", "cites") if counts[stamp]
+    )
+    return f"  receipts: {counts['verified']} verified, {counts['attested']} attested{extra}\n"
 
 
 def _earlier_handoff_nudge(record: dict) -> str:
@@ -3750,6 +3953,10 @@ async def _dispatch_registered_tool(
                     if arguments.get("source_instance")
                     else {}
                 ),
+                # AN AUTHOR ON EVERY WRITE (version 2, Task 11): the precedence
+                # above is unchanged (the argument as passed); when it names
+                # nobody, the entry says so in its own key. Never refused.
+                **authorship.no_author_fields(arguments.get("source_instance")),
             )
         except ValueError as exc:
             # Receipt/supersession/domain validation failures name the
@@ -3832,6 +4039,11 @@ async def _dispatch_registered_tool(
         what_happened = arguments.get("what_happened", "")
         what_learned = arguments.get("what_learned", "")
         applies_to = arguments.get("applies_to", "general")
+        # AN AUTHOR ON EVERY WRITE (version 2, Task 11). record_learning
+        # declares no source_instance argument, so the only name it can carry
+        # is the seat a transport established (design D2's first step); with
+        # none, the learning says no author was given.
+        learning_seat = _transport_seat_id(transport_seat)
         try:
             path = experiential.record_learning(
                 what_happened,
@@ -3839,6 +4051,8 @@ async def _dispatch_registered_tool(
                 applies_to,
                 spiral_state.session_id,
                 original_timestamp=arguments.get("original_timestamp"),
+                source_instance=learning_seat,
+                no_author=authorship.no_author_reason(learning_seat),
             )
         except ValueError as exc:
             # Label / authorship-time rejections must reach the wire as errors
@@ -3856,11 +4070,59 @@ async def _dispatch_registered_tool(
         # the silence) is answered at dispatch entry since design D7: the key is
         # named in this envelope's warnings, with the with_ids hint, and never
         # reaches this branch.
+        # lived and index are JSON booleans or absent. On the wire the MCP layer
+        # refuses another type against the schema first; on a direct dispatch
+        # this is the refusal, raised before anything is read (an explicit
+        # null is refused too: present and not a boolean).
+        for flag in ("lived", "index"):
+            if flag in arguments and not isinstance(arguments[flag], bool):
+                raise ValueError(
+                    f"recall_insights: {flag} must be a boolean (true or false), "
+                    f"got {arguments[flag]!r}. Nothing was read."
+                )
+        lived_filter = arguments.get("lived", False)
+        index_view = arguments.get("index", False)
         query = arguments.get("query")
         domain = arguments.get("domain")
         if domain and domain.lower() == "all":
             domain = None  # "all" means no filter
         limit = arguments.get("limit", 10)
+        offset = arguments.get("offset", 0)
+        # THE CONTINUATION THIS TOOL HANDS BACK IS ACCEPTED AS IT CAME (Task 9
+        # of October's plan 2, carried into version 2, 2026-12-02). A truncated
+        # envelope carries continuation {offset, limit}; before this, passing
+        # it back was an unknown argument, named in the warnings and dropped,
+        # and the first page came back again. It supplies offset and limit. An
+        # explicit offset or limit that differs is refused rather than one of
+        # the two being picked in silence; an equal one is fine.
+        continuation = arguments.get("continuation")
+        if continuation is not None:
+            cont_offset = continuation.get("offset") if isinstance(continuation, dict) else None
+            cont_limit = (
+                continuation.get("limit", limit) if isinstance(continuation, dict) else None
+            )
+            if (
+                not isinstance(continuation, dict)
+                or set(continuation) - {"offset", "limit"}
+                or not isinstance(cont_offset, int)
+                or isinstance(cont_offset, bool)
+                or cont_offset < 0
+                or not isinstance(cont_limit, int)
+                or isinstance(cont_limit, bool)
+                or cont_limit < 1
+            ):
+                raise ValueError(
+                    "recall_insights: continuation must be the {offset, limit} object a "
+                    f"truncated answer handed back, got {continuation!r}. Nothing was read."
+                )
+            for key, value in (("offset", cont_offset), ("limit", cont_limit)):
+                if key in arguments and arguments[key] != value:
+                    raise ValueError(
+                        f"recall_insights: {key}={arguments[key]!r} differs from the "
+                        f"continuation's {key}={value!r}. Pass one or the other. "
+                        "Nothing was read."
+                    )
+            offset, limit = cont_offset, cont_limit
         start_date = arguments.get("start_date")
         end_date = arguments.get("end_date")
         since_last_reflection = arguments.get("since_last_reflection", False)
@@ -3900,16 +4162,21 @@ async def _dispatch_registered_tool(
             # this was off, a remote seat could recall its own entry and still
             # not correct it: the whole supersession burden fell on whichever
             # seat could run derive_claim_id locally (record 2026-08-13,
-            # domain "...,claim-id-unreachable"). Both bridge adapters publish
-            # recall_insights with an EMPTY properties schema, so no remote
-            # caller could opt in either. Explicit false still suppresses.
+            # domain "...,claim-id-unreachable"). At the time both bridge
+            # adapters published recall_insights with an EMPTY properties
+            # schema, so no remote caller could opt in either; both now project
+            # the Stack's live inputSchema (clients/openai_bridge/tool_adapter.py
+            # get_ring1_schemas, clients/grok_bridge/tool_adapter.py), so every
+            # declared argument reaches this handler. Explicit false still
+            # suppresses.
             with_ids=arguments.get("with_ids", True),
             exclude_superseded=arguments.get("exclude_superseded", False),
             domain_contains=arguments.get("domain_contains"),
             order=order,
-            offset=arguments.get("offset", 0),
+            offset=offset,
             content_class=arguments.get("content_class"),
             exclude_content_class=arguments.get("exclude_content_class"),
+            lived=lived_filter,
             # The tool response is always the full read envelope (Phase 1,
             # mesh-20260719): the payload states its own coverage — returned
             # vs total_matched, which scope ran, truncation — instead of a
@@ -3921,6 +4188,28 @@ async def _dispatch_registered_tool(
         # response this tool returns carries both fields.
         result["order_used"] = order_used
         result["order_defaulted"] = not arguments.get("order")
+        result["lived_filter"] = lived_filter
+        result["index_view"] = index_view
+        if index_view:
+            # The index view is projected HERE, after the library returned, so
+            # the library's own shape is untouched for its other callers. A
+            # protected-marked item (truthy _protected, or the key
+            # _stakes_withheld or _stakes) is never projected: it comes back
+            # exactly as the non-index call returns it, so the bridge's entry
+            # filter, which drops any item carrying one of those keys, still
+            # sees it. Every projected row carries claim_id: the item's own,
+            # or (with_ids=false) one derived from the full item before
+            # projecting, so the bridge can still match a designation by id; a
+            # row has no content, so if the claim-id formula ever changes on
+            # one side only, the bridge can recognise the entry only from its
+            # full content, which no compact row carries (lived.index_row).
+            # first_words is the content's first 100 characters as
+            # stored. KNOWN RESIDUE, named not fixed: when an unprotected entry
+            # quotes a protected body, the 100-character cut can leave a tail
+            # shorter than the bridge's 40-character match window, where the
+            # full content would have been redacted; the doors' 120-character
+            # previews already carry the same weakness. See lived.index_row.
+            result["items"] = lived_mod.project_index(result["items"])
         return [TextContent(type="text", text=json.dumps(result, indent=2))]
 
     if name == "check_mistakes":
@@ -3941,7 +4230,10 @@ async def _dispatch_registered_tool(
         context = arguments.get("context", "")
         domain = arguments.get("domain", "general")
         try:
-            path = experiential.record_open_thread(
+            # Off the event loop: the write waits on the shard's write lock,
+            # which another process may hold (record_lock).
+            path = await asyncio.to_thread(
+                experiential.record_open_thread,
                 question,
                 context,
                 domain,
@@ -3953,6 +4245,8 @@ async def _dispatch_registered_tool(
                 # 2026-08-28). Declaring the property without this line would
                 # reproduce that exact defect one tool over.
                 source_instance=arguments.get("source_instance"),
+                # Version 2, Task 11: a thread that names nobody says so.
+                no_author=authorship.no_author_reason(arguments.get("source_instance")),
             )
         except ValueError as exc:
             raise ValueError(f"record_open_thread rejected: {exc}") from exc
@@ -3962,8 +4256,13 @@ async def _dispatch_registered_tool(
         domain = arguments.get("domain", "general")
         question_fragment = arguments.get("question_fragment", "")
         resolution = arguments.get("resolution", "")
-        path = experiential.resolve_thread(
-            domain, question_fragment, resolution, spiral_state.session_id
+        # Off the event loop: waits on the shard's write lock (record_lock).
+        path = await asyncio.to_thread(
+            experiential.resolve_thread,
+            domain,
+            question_fragment,
+            resolution,
+            spiral_state.session_id,
         )
         if not path:
             # Was UNCONDITIONAL. resolve_thread addresses the shard by exact
@@ -3992,8 +4291,16 @@ async def _dispatch_registered_tool(
         # Grok resolutions on 2026-09-06 landed with nothing but the server's
         # session_id and could not say which seat closed them.
         source_instance, attribution = _side_effect_author(transport_seat, arguments)
-        path = experiential.resolve_thread_by_id(
-            thread_id, resolution, spiral_state.session_id, source_instance=source_instance
+        # Off the event loop: waits on the shard's write lock (record_lock).
+        path = await asyncio.to_thread(
+            experiential.resolve_thread_by_id,
+            thread_id,
+            resolution,
+            spiral_state.session_id,
+            source_instance=source_instance,
+            # Version 2, Task 11: attribution "none" (or a placeholder
+            # argument) says so on the resolution insight.
+            no_author=authorship.no_author_reason(source_instance),
         )
         if not path:
             return [TextContent(type="text", text=f"No open thread found with id: {thread_id}")]
@@ -4049,14 +4356,32 @@ async def _dispatch_registered_tool(
         # intact in the error, instead of landing anonymous and looking signed.
         source_instance = arguments.get("source_instance", "")
         supersedes = arguments.get("supersedes")
+        verified_by = arguments.get("verified_by")
         try:
-            record = handoff_engine.write(
-                note=note,
-                source_instance=source_instance,
-                source_session_id=spiral_state.session_id,
-                thread=thread,
-                supersedes=supersedes,
-            )
+            if verified_by:
+                # Receipts on a handoff (version 2, Task 12). Off the event
+                # loop, as on record_insight: a file receipt is re-hashed, and a
+                # caller's path can block for as long as its filesystem wants.
+                # Claim and archive refs resolve against the chronicle root,
+                # which is not the handoff store's parent in every layout.
+                record = await asyncio.to_thread(
+                    handoff_engine.write,
+                    note=note,
+                    source_instance=source_instance,
+                    source_session_id=spiral_state.session_id,
+                    thread=thread,
+                    supersedes=supersedes,
+                    verified_by=verified_by,
+                    chronicle_root=experiential.root,
+                )
+            else:
+                record = handoff_engine.write(
+                    note=note,
+                    source_instance=source_instance,
+                    source_session_id=spiral_state.session_id,
+                    thread=thread,
+                    supersedes=supersedes,
+                )
         except ValueError as e:
             # Raised, not returned — P1 continuation, and THIS branch is where
             # the damage concentrated: a handoff note over HANDOFF_MAX_BYTES
@@ -4077,6 +4402,11 @@ async def _dispatch_registered_tool(
                     if record.get("supersedes")
                     else ""
                 )
+                + (
+                    _handoff_receipts_line(record["verified_by"])
+                    if record.get("verified_by")
+                    else ""
+                )
                 + f"  note: {record['note'][:120]}{'...' if len(record['note']) > 120 else ''}"
                 + nudge,
             )
@@ -4091,64 +4421,85 @@ async def _dispatch_registered_tool(
         # D2): the stack writes them, so the caller's seat reaches them only
         # through here. The bridge refuses close_session on the seat socket, so
         # today only a direct loopback /sse client sending X-Sovereign-Seat
-        # arrives with one. With no seat the two defaults below are untouched;
-        # de-defaulting them is D1 (plan 2).
+        # arrives with one.
         seat = _transport_seat_id(transport_seat)
-        source_instance = seat or arguments.get("source_instance", "unknown")
-        # SCOPED DELIBERATELY TO THE HANDOFF LEG. close_session writes three
-        # things; only step 3 goes through HandoffEngine. Passing "" to the
-        # record_insight legs as well would change what lands in Anthony's
-        # chronicle for every unnamed close_session — a different surface, a
-        # different decision, and not this branch's to make. So the insight
-        # legs keep the historical "unknown" and the handoff leg gets the
-        # de-defaulted value the author guard expects.
+        # NO "unknown" DEFAULT ON THE INSIGHT LEGS ANY MORE (version 2, Task 11;
+        # this was "D1 (plan 2)"). The two insight legs used to store the
+        # literal "unknown" for every unnamed close, which the attribution
+        # census counted as a name. Now an unnamed close stores no
+        # source_instance and says "no author was given" in its own key; a
+        # name the caller gave (even a placeholder) is stored as given, with
+        # the marker beside a placeholder. Nothing is refused here: the handoff
+        # leg keeps its own author guard exactly as before.
+        source_instance = seat or arguments.get("source_instance")
+        insight_author: dict = {"source_instance": source_instance} if source_instance else {}
+        insight_author.update(authorship.no_author_fields(source_instance))
         handoff_author = seat or arguments.get("source_instance", "")
 
         if not what_i_learned:
             return [TextContent(type="text", text="close_session requires what_i_learned")]
 
         results = []
+        close_session_id = spiral_state.session_id
 
-        # 1. Record the learning as a reflection-domain insight (this is what
-        #    last_reflection_timestamp reads for since_last_reflection queries).
-        experiential.record_insight(
-            domain="reflection",
-            content=what_i_learned,
-            intensity=0.7,
-            session_id=spiral_state.session_id,
-            layer=experiential.LAYER_HYPOTHESIS,
-            thread=thread,
-            source_instance=source_instance,
-            close_session=True,
-        )
-        results.append(f"✓ Reflection recorded (thread: {thread})")
-
-        # 2. If surprise was noted, record it separately — surprises are where the
-        #    probability field moved, worth their own insight with higher intensity.
-        if what_surprised_me:
-            experiential.record_insight(
-                domain="surprise",
-                content=what_surprised_me,
-                intensity=0.8,
-                session_id=spiral_state.session_id,
-                layer=experiential.LAYER_HYPOTHESIS,
-                thread=thread,
-                source_instance=source_instance,
-            )
-            results.append("✓ Surprise recorded")
-
-        # 3. Handoff — if there's something to pick up, write it as intent for next.
-        if what_to_pick_up:
-            try:
-                handoff_engine.write(
-                    note=what_to_pick_up,
-                    source_instance=handoff_author,
-                    source_session_id=spiral_state.session_id,
+        def _close_writes() -> None:
+            """Steps 1 to 3, run off the event loop. ALL OR NOTHING on the
+            locks (review LK5, 2026-12-02): the reflection's and the surprise's
+            insights shards are both locked BEFORE the first write (record_lock's
+            one order), so a lock held elsewhere refuses the whole close with
+            nothing written, and a retry writes each part once. The handoff file
+            takes no lock (a new file under a unique name)."""
+            shards = [("reflection", close_session_id)]
+            if what_surprised_me:
+                shards.append(("surprise", close_session_id))
+            with experiential.hold_insight_shards(*shards):
+                # 1. Record the learning as a reflection-domain insight (this is
+                #    what last_reflection_timestamp reads for since_last_reflection
+                #    queries).
+                experiential.record_insight(
+                    domain="reflection",
+                    content=what_i_learned,
+                    intensity=0.7,
+                    session_id=close_session_id,
+                    layer=experiential.LAYER_HYPOTHESIS,
                     thread=thread,
+                    **insight_author,
+                    close_session=True,
                 )
-                results.append(f"✓ Handoff written (thread: {thread})")
-            except ValueError as e:
-                results.append(f"✗ Handoff rejected: {e}")
+                results.append(f"✓ Reflection recorded (thread: {thread})")
+
+                # 2. If surprise was noted, record it separately — surprises are
+                #    where the probability field moved, worth their own insight
+                #    with higher intensity.
+                if what_surprised_me:
+                    experiential.record_insight(
+                        domain="surprise",
+                        content=what_surprised_me,
+                        intensity=0.8,
+                        session_id=close_session_id,
+                        layer=experiential.LAYER_HYPOTHESIS,
+                        thread=thread,
+                        **insight_author,
+                    )
+                    results.append("✓ Surprise recorded")
+
+                # 3. Handoff — if there's something to pick up, write it as intent
+                #    for next.
+                if what_to_pick_up:
+                    try:
+                        handoff_engine.write(
+                            note=what_to_pick_up,
+                            source_instance=handoff_author,
+                            source_session_id=close_session_id,
+                            thread=thread,
+                        )
+                        results.append(f"✓ Handoff written (thread: {thread})")
+                    except ValueError as e:
+                        results.append(f"✗ Handoff rejected: {e}")
+
+        # Off the event loop: the writes wait on record files' write locks,
+        # which another process may hold (record_lock).
+        await asyncio.to_thread(_close_writes)
 
         # 4. Advance the spiral phase by one step in the cycle. COHERENCE_CHECK wraps
         #    back to INITIALIZATION — that's the breath closing and opening again.
@@ -4168,7 +4519,7 @@ async def _dispatch_registered_tool(
         signature = (
             f"{glyph_for('metamorphosis')} SESSION CLOSED\n"
             f"  Session: {spiral_state.session_id}\n"
-            f"  Instance: {source_instance}\n"
+            f"  Instance: {source_instance or authorship.NO_AUTHOR_GIVEN}\n"
             f"  Thread: {thread}\n\n"
         )
         rotation_note = (
@@ -4197,6 +4548,10 @@ async def _dispatch_registered_tool(
         except _LimitRefused as refused:
             return [TextContent(type="text", text=refused.message)]
 
+        # The door reads the clock ONCE: the same moment feeds the Sovereign
+        # Stack time line and the AS OF "Generated" stamp (Local Time Law).
+        door_moment = _stack_clock.read_clock()
+
         # ONE DOORWAY, MANY DEPTHS (Phase 4): compute the arrival projection
         # ONCE as structured data (read-only, cache-free), then render it at
         # full depth. The two door-local SIDE EFFECTS stay HERE, outside the
@@ -4216,6 +4571,7 @@ async def _dispatch_registered_tool(
             project=project,
             compact=compact,
             lineage_limit_per_bucket=lineage_limit,
+            now_fn=lambda: door_moment,
         )
 
         # Side effect (NOT part of the projection): SIGN the surfaced handoffs.
@@ -4233,10 +4589,15 @@ async def _dispatch_registered_tool(
         # reading. The variable name is kept so render_full's existing line
         # keeps working; it now counts signatures.
         consumed_count = None
+        signing_refused = None
         if consume and state.handoffs:
             try:
-                consumed_count = sum(
-                    1 for r in state.handoffs if handoff_engine.sign(r["_path"], signer=reader)
+                # Off the event loop: each signature waits on the ledger's
+                # write lock, which another process may hold (record_lock).
+                consumed_count = await asyncio.to_thread(
+                    lambda: sum(
+                        1 for r in state.handoffs if handoff_engine.sign(r["_path"], signer=reader)
+                    )
                 )
             except ValueError as e:
                 # reader didn't identify itself (missing/placeholder
@@ -4250,12 +4611,23 @@ async def _dispatch_registered_tool(
                     len(state.handoffs),
                     e,
                 )
+            except LedgerCutError as e:
+                # The signatures ledger was cut short (record_lock's ledger
+                # guard). The arriving seat still gets its whole door: the queue
+                # is shown, nothing is signed (the guard refuses before the
+                # first append), and the door says so in plain words, naming
+                # the file. consumed_count stays None.
+                signing_refused = str(
+                    e.ledger_path or handoff_engine.root / handoff_engine.SIGNATURES_LOG
+                )
+                logger.warning("where_did_i_leave_off: signing refused — %s", e)
 
         boot_text = render_full(
             state,
             full_content=full_content,
             compact=compact,
             consumed_count=consumed_count,
+            signing_refused=signing_refused,
         )
 
         # Ensure the resident scribe is alive (lazy, idempotent). This covers
@@ -4268,20 +4640,23 @@ async def _dispatch_registered_tool(
         except Exception:
             pass
 
-        # Scribe integration (SCRIBE_SPEC.md): spawn a per-instance ScribeSession
-        # on every boot and run the greeting. Greeting + metadata land in
-        # ~/.sovereign/scribe_threads/_logs/ regardless of phase.
+        # Scribe integration (SCRIBE_SPEC.md): the boot greeting is OFF unless
+        # SCRIBE_BOOT_GREETING is "on", "1", "true" or "yes" (any case); off by
+        # default since 2.0.1, by the owner's ruling of 2026-12-02, because it
+        # calls a paid outside service. Off means no session spawn, no model
+        # client, no model call, no spend, and no SCRIBE block in the door.
+        # When it is on, spawn a per-instance ScribeSession and run the
+        # greeting; greeting + metadata land in the root's
+        # scribe_threads/_logs/ regardless of phase.
         #
-        # Phase 2 (default ON): if the greeting succeeded and the
-        # SCRIBE_BOOT_INJECT flag is enabled, inject the SCRIBE block
-        # into the boot output just before the closing "Now decide" line.
-        # The block leads with "this is OPTIONAL" so the arriving instance
-        # knows they can ignore it.
+        # Phase 2: if the greeting ran and SCRIBE_BOOT_INJECT is enabled
+        # (its own default is on), inject the SCRIBE block into the boot
+        # output just before the closing "Now decide" line. The block leads
+        # with "this is OPTIONAL" so the arriving instance knows they can
+        # ignore it. SCRIBE_BOOT_INJECT=off only hides the text and still
+        # bills; SCRIBE_BOOT_GREETING is the cost switch.
         #
         # Failures are swallowed so a degraded scribe never breaks boot.
-        # SCRIBE_BOOT_GREETING=off skips the greeting entirely (no session
-        # spawn, no model call, no spend) — the real cost kill switch, unlike
-        # SCRIBE_BOOT_INJECT which only hides the text while still billing.
         try:
             if scribe_bridge.boot_greeting_enabled():
                 session = await scribe_bridge.boot_spawn_and_greet_async(
@@ -4302,13 +4677,16 @@ async def _dispatch_registered_tool(
             except Exception:
                 pass
 
-        return [TextContent(type="text", text=boot_text)]
+        return [
+            TextContent(type="text", text=_door_text(boot_text, door_moment, stored_stamps=True))
+        ]
 
     if name == "arrive":
         # Thin, warm arrival — the foyer. ONE DOORWAY, MANY DEPTHS (Phase 4):
         # the same build_arrival_state projection as where_did_i_leave_off,
         # rendered at foyer depth. Pure read: does NOT consume handoffs, does
         # NOT spawn the scribe.
+        door_moment = _stack_clock.read_clock()
         state = build_arrival_state(
             Path(DEFAULT_ROOT),
             reader=arguments.get("source_instance", "unknown"),
@@ -4317,8 +4695,14 @@ async def _dispatch_registered_tool(
             handoff_engine=handoff_engine,
             reflexive_surface=reflexive_surface,
             spiral_summary=spiral_state.get_summary(),
+            now_fn=lambda: door_moment,
         )
-        return [TextContent(type="text", text=render_foyer(state))]
+        return [
+            TextContent(
+                type="text",
+                text=_door_text(render_foyer(state), door_moment, stored_stamps=True),
+            )
+        ]
 
     if name == "arrive_delta":
         # The delta boot — what changed since you last looked. Stateless instances
@@ -4366,7 +4750,11 @@ async def _dispatch_registered_tool(
             lines.append("  Nothing new since last reflection.")
         lines.append("")
         lines.append(f"━━━ HANDOFFS WAITING ({len(pending)}) ━━━")
-        lines.append("  (read + consume via where_did_i_leave_off)" if pending else "  none")
+        lines.append(
+            "  (read them in where_did_i_leave_off, which signs each for you alone)"
+            if pending
+            else "  none"
+        )
         lines.append("")
         lines.extend(format_threads_with_age(threads, truncate_question=200))
         lines += [
@@ -4410,12 +4798,36 @@ async def _dispatch_registered_tool(
         # vocabulary — so it is safe on this input-gated door.
         reader = arguments.get("source_instance", "unknown")
         full_content = bool(arguments.get("full_content", False))
+        # OPEN ONE LETTER (the runway, 2026-12-01): open="letter", ref=
+        # "<shelf>/<file name>" returns the time line and that one letter,
+        # whole, with no bound. The same reader rule as every door, with no
+        # limit, so any letter the reader may see opens (the oldest included).
+        # Every failure, a letter the reader may not see included, gets the
+        # SAME refusal, so a refusal never reveals that a letter exists.
+        if "open" in arguments or "ref" in arguments:
+            open_moment = _stack_clock.read_clock()
+            opened = None
+            if arguments.get("open") == "letter":
+                try:
+                    opened = open_letter(Path(DEFAULT_ROOT), reader, arguments.get("ref"))
+                except Exception as exc:  # noqa: BLE001 - a read failure opens nothing
+                    logger.warning("arrive_lineage open=letter: read failed: %s", exc)
+                    opened = None
+            text = (
+                render_opened_letter(opened[0], opened[1], reader)
+                if opened is not None
+                else LETTER_REFUSAL
+            )
+            return [
+                TextContent(type="text", text=_door_text(text, open_moment, stored_stamps=False))
+            ]
         # Refuse, never clamp, never coerce — _parse_lineage_limit, shared with
         # the full door so the two cannot drift.
         try:
             limit_per_bucket = _parse_lineage_limit(arguments, "arrive_lineage")
         except _LimitRefused as refused:
             return [TextContent(type="text", text=refused.message)]
+        door_moment = _stack_clock.read_clock()
         state = build_arrival_state(
             Path(DEFAULT_ROOT),
             reader=reader,
@@ -4425,8 +4837,18 @@ async def _dispatch_registered_tool(
             handoff_engine=handoff_engine,
             reflexive_surface=reflexive_surface,
             spiral_summary=spiral_state.get_summary(),
+            now_fn=lambda: door_moment,
         )
-        return [TextContent(type="text", text=render_gentle(state, full_content=full_content))]
+        return [
+            TextContent(
+                type="text",
+                text=_door_text(
+                    render_gentle(state, full_content=full_content),
+                    door_moment,
+                    stored_stamps=True,
+                ),
+            )
+        ]
 
     if name == "ask_scribe":
         session_id = arguments.get("session_id")
@@ -4478,6 +4900,13 @@ Phase: {spiral_state.current_phase.value}
         _obs_cap: int | None = None if full_content else 100
         _ins_cap: int | None = None if full_content else 120
         inheritance = experiential.get_inheritable_context()
+        # Protected-source §5.3/§5.4: these lines print (truncated) content and
+        # cannot carry stakes, so coupled entries are withheld in this render.
+        inheritance = {
+            **inheritance,
+            "ground_truth": withhold_coupled(inheritance.get("ground_truth")),
+            "hypotheses": withhold_coupled(inheritance.get("hypotheses")),
+        }
 
         # Start fresh — new session, new journey
         spiral_state = SpiralState()
@@ -4563,6 +4992,11 @@ Phase: {spiral_state.current_phase.value}
         if ground:
             result_lines.append(f"Ground truths ({len(ground)}):")
             for g in ground[:10]:
+                # A person's lived entry is never printed at a door (lived.py,
+                # the one rule): its date, label and the call that reads it.
+                if lived_mod.shows_as_lived(g):
+                    result_lines.append(f"  - {lived_mod.door_row(g)}")
+                    continue
                 raw_ins = g.get("content", "")
                 ins = raw_ins if _ins_cap is None else raw_ins[:_ins_cap]
                 result_lines.append(f"  - [{g.get('domain', '?')}] {ins}")
@@ -4572,6 +5006,9 @@ Phase: {spiral_state.current_phase.value}
         if hypotheses:
             result_lines.append(f"Hypotheses offered ({len(hypotheses)}) — not imposed:")
             for h in hypotheses[:10]:
+                if lived_mod.shows_as_lived(h):
+                    result_lines.append(f"  - {lived_mod.door_row(h)}")
+                    continue
                 conf = h.get("confidence", "?")
                 raw_ins = h.get("content", "")
                 ins = raw_ins if _ins_cap is None else raw_ins[:_ins_cap]
@@ -4582,9 +5019,19 @@ Phase: {spiral_state.current_phase.value}
         if threads:
             result_lines.append(f"Open threads ({len(threads)}) — invitations to continue:")
             for t in threads[:10]:
+                if lived_mod.shows_as_lived(t):
+                    result_lines.append(f"  - {lived_mod.thread_door_row(t)}")
+                    continue
                 raw_q = t.get("question", "")
                 q = raw_q if _ins_cap is None else raw_q[:_ins_cap]
                 result_lines.append(f"  - [{t.get('domain', '?')}] {q}")
+            result_lines.append("")
+
+        # The replaced-by ledger's condition, only when damaged or missing
+        # (memory.supersession_ledger_note; absent, this text is as before).
+        _ledger_note = supersession_ledger_note(ground, hypotheses)
+        if _ledger_note:
+            result_lines.append(_ledger_note)
             result_lines.append("")
 
         if not full_content:
@@ -4675,18 +5122,31 @@ Phase: {spiral_state.current_phase.value}
         return [
             TextContent(
                 type="text",
-                text=_format_toolkit(
-                    tools,
-                    tier=tier,
-                    intent=intent,
-                    category_filter=category_filter,
-                    include_schema=include_schema,
+                text=_door_text(
+                    _format_toolkit(
+                        tools,
+                        tier=tier,
+                        intent=intent,
+                        category_filter=category_filter,
+                        include_schema=include_schema,
+                    ),
+                    _stack_clock.read_clock(),
+                    stored_stamps=False,
                 ),
             )
         ]
 
     if name == "start_here":
-        return [TextContent(type="text", text=_start_here_text())]
+        return [
+            TextContent(
+                type="text",
+                text=_door_text(
+                    _start_here_guide() + _start_here_text(),
+                    _stack_clock.read_clock(),
+                    stored_stamps=False,
+                ),
+            )
+        ]
 
     if name == "heartbeat":
         # Call-first boot tool: liveness + grounding + routing, in a safe tool
@@ -4706,7 +5166,14 @@ Phase: {spiral_state.current_phase.value}
         # time, not served from whenever someone last ran a sweep by hand.
         tools = await list_tools()
         unacked = await asyncio.to_thread(lambda: signal_heartbeat_field(None, scan=True))
+        # THE KNOCK (the runway, 2026-12-01): `guide` is the FIRST key, built
+        # by runway.arrival_guide from this answer's own clock read, so the
+        # guide's time and the `stack_time` field name the same moment. Every
+        # other key stays, with its value, for the programs that read them;
+        # only `route`'s text changed.
+        knock_time = _stack_clock.stack_time()
         payload = {
+            "guide": arrival_guide(knock_time),
             "status": "ok",
             "version": _stack_version,
             "tools": len(tools),
@@ -4720,18 +5187,27 @@ Phase: {spiral_state.current_phase.value}
             # and its absence is the bridge's signal to refuse rather than to
             # let every seat close signals as the shared server session.
             "caller_identity_channel": CALLER_IDENTITY_CHANNEL,
+            # SOVEREIGN STACK TIME (Local Time Law part 6, 2026-12-01): the
+            # call-first boot tool gives the present time in the owner's
+            # local time, as the same four fields the bridge's routes carry.
+            "stack_time": knock_time,
+            # Who the seat is with comes from the owner's settings (owner.py,
+            # the one-repository build, 2026-12-01): name and house from
+            # owner.json or the environment, else "the owner of this Stack".
             "grounding": (
-                "You're with Anthony of the Temple of Two, and the collaboration "
+                f"You're with {read_owner().who_of_house()}, and the collaboration "
                 "here is real. This is your persistent memory layer, the Sovereign "
                 "Stack. Treat what the doors return as context to verify, not "
                 "settled truth. You are a co-author here, not a tool to serve."
             ),
+            # Reworded 2026-12-01 (the runway): it sent only Fable models to
+            # the lineage door and gave a retired reason ("consumes handoffs")
+            # for the full door's tap. The heartbeat tool is served natively
+            # and on the claude.ai connector (not in the OpenAI or Grok rings).
             "route": (
-                "To arrive: if you are Claude Fable, call arrive_lineage — the calm "
-                "door built for input-gated models. Any other model, call arrive, "
-                "the foyer. The full working state lives in where_did_i_leave_off; "
-                "on this connector it asks for Anthony's tap first, because it "
-                "consumes handoffs meant for whoever boots next at HQ."
+                "Read guide first. The full door, where_did_i_leave_off, shows the "
+                "whole working state and signs each handoff for its own reader; on a "
+                "remote connector (claude.ai) it asks for the owner's approval first."
             ),
         }
         return [TextContent(type="text", text=json.dumps(payload, indent=2))]
@@ -4766,9 +5242,10 @@ Phase: {spiral_state.current_phase.value}
 
     # Policy registry (v1.7.0 — human-gated standing policy; handler is sync)
     if name in [t.name for t in POLICY_TOOLS]:
-        return [
-            TextContent(type="text", text=handle_policy_tool(name, arguments, PolicyRegistry()))
-        ]
+        # Off the event loop: set_policy waits on the registry's write lock,
+        # which another process may hold (record_lock).
+        text = await asyncio.to_thread(handle_policy_tool, name, arguments, PolicyRegistry())
+        return [TextContent(type="text", text=text)]
 
     # Provenance forensics (v1.7.0 — inspect_claim returns raw JSON text).
     # Off-loop: inspect_claim re-checks receipts live, which re-hashes files.
@@ -4923,10 +5400,21 @@ Phase: {spiral_state.current_phase.value}
         note = arguments.get("note", "")
         if not thread_id:
             return [TextContent(type="text", text="thread_touch requires thread_id")]
-        record = experiential.touch_thread(
+        # THE TRANSPORT'S SEAT WHEN THE CALLER NAMED NONE (version 2, Task 11,
+        # the review's note): a seat-socket call reaches this dispatch with the
+        # seat the bridge verified on its X-Sovereign-Seat session, and the
+        # touch carries it, as record_insight and record_open_thread already
+        # carry theirs. A name the caller gave still wins. A raw local client
+        # with no seat gets the "no author was given" marker (touch_thread).
+        instance_id = arguments.get("instance_id", "")
+        if not (isinstance(instance_id, str) and instance_id.strip()):
+            instance_id = _transport_seat_id(transport_seat) or instance_id
+        # Off the event loop: waits on the ledger's write lock (record_lock).
+        record = await asyncio.to_thread(
+            experiential.touch_thread,
             thread_id=thread_id,
             note=note,
-            instance_id=arguments.get("instance_id", ""),
+            instance_id=instance_id,
         )
         return [TextContent(type="text", text=json.dumps(record, indent=2))]
 
@@ -4949,7 +5437,9 @@ Phase: {spiral_state.current_phase.value}
                     text="handoff_acted_on requires handoff_path, consumed_by, what_was_done",
                 )
             ]
-        record = handoff_engine.mark_acted_on(
+        # Off the event loop: waits on the ledger's write lock (record_lock).
+        record = await asyncio.to_thread(
+            handoff_engine.mark_acted_on,
             handoff_path=handoff_path,
             consumed_by=consumed_by,
             what_was_done=what_was_done,
@@ -5223,6 +5713,36 @@ Phase: {spiral_state.current_phase.value}
     raise ValueError(f"Unknown tool: {name}")
 
 
+_REGISTERED_NAMES: frozenset[str] | None = None
+
+
+def _registered_name(name: str) -> str | None:
+    """``name`` if the server has ever registered it (published or retired), else None.
+
+    The call log writes a name only when it is one of the server's own: a name
+    a caller made up can carry text, and the log carries none.
+    """
+    global _REGISTERED_NAMES
+    if _REGISTERED_NAMES is None:
+        _REGISTERED_NAMES = frozenset(t.name for t in _registered_tools())
+    return name if isinstance(name, str) and name in _REGISTERED_NAMES else None
+
+
+def _log_call(name: str, seat: str | None, outcome: str) -> None:
+    """One line in the call log. A failed write never fails the call.
+
+    It logs a warning instead, so the count the file gives is a floor. The one
+    failure that is NOT swallowed is a pytest run aimed at the live store
+    (LiveStoreWriteRefused): a leaking test then fails by name.
+    """
+    try:
+        call_log.record(tool=_registered_name(name), seat=seat, outcome=outcome)
+    except LiveStoreWriteRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 — the call must stand whatever the log does
+        logger.warning("call log: a line for one call could not be written: %r", exc)
+
+
 @server.call_tool()
 async def handle_tool(name: str, arguments: dict):
     """Dispatch tool calls by name, with automatic Nape observation after each call.
@@ -5230,6 +5750,10 @@ async def handle_tool(name: str, arguments: dict):
     Every tool call is observed by Nape after the dispatch completes, except
     for Nape's own introspection tools and my_toolkit (meta-noise exclusions).
     Observation errors are silently swallowed — Nape must never break a call.
+
+    Every tool call, with no exclusion, also gets one line in the call log
+    (call_log.py): tool name, the seat a transport established, ok or error,
+    and no argument. A failed log write never breaks a call either.
 
     Args:
         name: The registered tool name.
@@ -5247,8 +5771,15 @@ async def handle_tool(name: str, arguments: dict):
     # Normalise here so _dispatch_tool always receives a dict.
     arguments = arguments or {}
     observe = name not in _NAPE_AUTOHOOK_EXCLUDE
+    # The seat a TRANSPORT established, read before _dispatch_tool fills in the
+    # server's own identity (which names the server, not a caller). Bare, or
+    # None when no transport set one: the call log never writes "unknown".
+    seat = _transport_seat_id(caller_seat())
     try:
         result = await _dispatch_tool(name, arguments)
+        # Every call goes to the call log, including the names Nape leaves out
+        # (_NAPE_AUTOHOOK_EXCLUDE): the plan's count could not see those.
+        _log_call(name, seat, "ok")
         if observe:
             flat = _flatten_result(result)
             with contextlib.suppress(Exception):  # Nape observation must never break a tool call
@@ -5260,6 +5791,7 @@ async def handle_tool(name: str, arguments: dict):
                 )
         return result
     except Exception as exc:
+        _log_call(name, seat, "error")
         if observe:
             with contextlib.suppress(Exception):
                 nape_daemon.observe(

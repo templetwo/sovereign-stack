@@ -1,7 +1,9 @@
 """Bridge integration for the scribe.
 
 Phase 1 of SCRIBE_SPEC.md, soft mode:
-  - On every where_did_i_leave_off call, spawn a ScribeSession.
+  - On a where_did_i_leave_off call, when SCRIBE_BOOT_GREETING asks for it
+    (off by default since 2.0.1; see boot_greeting_enabled), spawn a
+    ScribeSession.
   - If the Haiku API key is available, generate a greeting and log it
     to ~/.sovereign/scribe_threads/_logs/<date>/<session>.log.
   - DO NOT inject the SCRIBE block into the boot output yet (that is
@@ -48,18 +50,30 @@ def boot_inject_enabled() -> bool:
     return raw not in {"off", "0", "false", "no", "disabled"}
 
 
+# The spellings that turn the boot greeting ON. Everything else, the variable
+# unset and an empty value included, is OFF. Set by the owner's ruling of
+# 2026-12-02 (patch 2.0.1): the greeting calls a paid outside service when a
+# key is present, so it runs only when asked for. Compared after lower-casing
+# only, with no stripping, so a value carrying spaces is off.
+_BOOT_GREETING_ON = frozenset({"on", "1", "true", "yes"})
+
+
 def boot_greeting_enabled() -> bool:
-    """Whether the at-boot scribe greeting fires at all. Default ON.
+    """Whether the at-boot scribe greeting fires at all. Default OFF.
+
+    OFF unless SCRIBE_BOOT_GREETING is "on", "1", "true" or "yes" (any case).
+    Unset, empty, "off", "0" or any other word is off: no session spawn, no
+    model client built, no model call, no spend. Before 2.0.1 an unset
+    variable meant ON; an owner who relied on that now has it off and sets
+    SCRIBE_BOOT_GREETING=on to keep it.
 
     Distinct from SCRIBE_BOOT_INJECT: that flag only suppresses injecting the
-    greeting TEXT into the boot output — the greeting session still spawns and
-    the model call still bills (SCRIBE_BOOT_INJECT=off is NOT a cost kill).
-    Set SCRIBE_BOOT_GREETING=off (or 0 / false / no) to skip the greeting
-    entirely: no session spawn, no model call, no spend. This is the real
-    cost kill switch for the per-boot greeting.
+    greeting TEXT into the boot output — with the greeting on, the session
+    still spawns and the model call still bills (SCRIBE_BOOT_INJECT=off is NOT
+    a cost kill).
     """
-    raw = os.environ.get("SCRIBE_BOOT_GREETING", "on").strip().lower()
-    return raw not in {"off", "0", "false", "no", "disabled"}
+    raw = os.environ.get("SCRIBE_BOOT_GREETING", "")
+    return raw.lower() in _BOOT_GREETING_ON
 
 
 # ----------------------------------------------------------------------

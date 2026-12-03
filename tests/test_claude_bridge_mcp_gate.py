@@ -206,10 +206,12 @@ class TestTierGate:
         assert native_calls == []
 
     def test_step_up_refusal_carries_consume_reason_for_wdilo(self, native_calls, monkeypatch):
-        # where_did_i_leave_off taps because it CONSUMES the handoffs addressed
-        # to whoever boots next at HQ — the refusal 'detail' must SAY so (so a
-        # remote seat, and the human it relays to, sees the tap is protecting
-        # something specific), while keeping the refusal shape intact.
+        # where_did_i_leave_off taps because it shows the whole working state
+        # and signs handoffs for its reader (it CONSUMED them before the
+        # 2026-08-31 ledger; the reason text was corrected by the runway,
+        # 2026-12-01) — the refusal 'detail' must SAY so (so a remote seat, and
+        # the human it relays to, sees the tap is protecting something
+        # specific), while keeping the refusal shape intact.
         async def fake_ensure(tool, family_id, client_id, req_hash, summary=""):
             return ElevationStatus("pending", "Pairing code: 'oak-river'.", code="oak-river")
 
@@ -221,8 +223,9 @@ class TestTierGate:
         assert payload["error"] == "step_up_required"
         assert payload["pairing_code"] == "oak-river"
         # The reason is folded into detail, and the generic Door text survives.
-        assert "consume" in payload["detail"].lower()
-        assert "handoff" in payload["detail"].lower()
+        assert "signs each handoff" in payload["detail"].lower()
+        assert "whole working state" in payload["detail"].lower()
+        assert "consume" not in payload["detail"].lower()
         assert "Pairing code: 'oak-river'." in payload["detail"]
         assert native_calls == []
 

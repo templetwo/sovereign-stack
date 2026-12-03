@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import connectivity, protected, signal_ledger
+from . import connectivity, lived, protected, signal_ledger
 from .nape_daemon import is_informational_honk
 from .scribe.redactor import redact as _scribe_redact
 
@@ -960,10 +960,85 @@ def read_chronicle_tail(path: Path, chronicle_root: Path | None = None) -> dict 
         except json.JSONDecodeError:
             continue
     if last is not None and chronicle_root is not None:
-        fold = protected.load_protected_fold(chronicle_root)
+        try:
+            fold = protected.load_protected_fold(chronicle_root)
+        except protected.ProtectedLedgerUnreadable:
+            # The list exists and could not be read whole: any tail may be a
+            # designated record, so every tail is withheld exactly as a
+            # protected one is (the raise would otherwise fail the snapshot).
+            return protected.withhold_preview(last)
         if protected.is_protected(last, fold):
             return protected.withhold_preview(last)
+    # Lived entries (2026-12-01): beside the protected check, AFTER it, so a
+    # protected record keeps exactly the handling above. Applied with or
+    # without chronicle_root: is_lived needs no ledger, and an open thread or
+    # a learning can be lived too.
+    if lived_locator_needed(last):
+        return withhold_lived(last)
     return last
+
+
+# ── Lived entries on a preview surface (2026-12-01) ─────────────────────────
+#
+# The owner's ruling of 2026-12-01: a lived entry is shown at a door by its
+# date and label only, never its words. Every reader in this module and in
+# dashboard_web that previews an entry's text calls ``lived.is_lived`` (the
+# one rule, lived.py) through ``lived_locator_needed`` and, when it holds,
+# shows the locator below instead of any text. The page renders strings it is
+# sent; nothing it may not show is sent to it.
+
+LIVED_PREVIEW_NOTICE = "lived entry"
+
+
+def lived_locator_needed(entry) -> bool:
+    """True when ``entry`` is a lived entry that has not already been reduced
+    to its locator (and is not a protected stand-in: those keep their own
+    handling)."""
+    if not isinstance(entry, dict) or entry.get("_lived_withheld"):
+        return False
+    if entry.get("_protected") or "_stakes_withheld" in entry:
+        return False
+    return lived.is_lived(entry)
+
+
+def withhold_lived(entry: dict) -> dict:
+    """A NEW dict holding only the lived entry's locator: its time, its layer
+    and its label (the domain tags, only when the domain is a string), with
+    ``content`` set to the notice so a reader that slices content prints the
+    notice. No other field of the entry is carried."""
+    domain = entry.get("domain")
+    return {
+        "timestamp": entry.get("timestamp"),
+        "layer": entry.get("layer"),
+        "domain": domain if isinstance(domain, str) else None,
+        "content": LIVED_PREVIEW_NOTICE,
+        "_lived_withheld": True,
+    }
+
+
+def lived_locator_line(entry: dict) -> str:
+    """One feed line for a lived entry: "lived entry · <time as stored> · <label>"."""
+    return " · ".join(
+        str(part)
+        for part in (LIVED_PREVIEW_NOTICE, entry.get("timestamp"), entry.get("domain"))
+        if part
+    )
+
+
+def insight_feed_line(tail: dict) -> str:
+    """The activity-feed message for a new insight tail (web watcher and TUI)."""
+    if tail.get("_lived_withheld"):
+        return f"[{tail.get('layer') or '?'}] {lived_locator_line(tail)}"
+    layer = tail.get("layer", "?")  # as before 2026-12-01, byte for byte
+    content = (tail.get("content") or "")[:80]
+    return f"[{layer}] {content}…"
+
+
+def thread_feed_line(tail: dict) -> str:
+    """The activity-feed message for a new open-thread tail (web watcher and TUI)."""
+    if tail.get("_lived_withheld"):
+        return lived_locator_line(tail)
+    return (tail.get("question") or "")[:80]
 
 
 # ── Spiral / comms via bridge (optional) ────────────────────────────────────
@@ -1128,11 +1203,15 @@ def collect_latest_entries(sovereign_root: Path) -> dict[str, dict | None]:
         recursive=True,
     )
     if thread:
+        # A lived thread arrives as its locator (read_chronicle_tail): no
+        # question and no thread_id, only time, layer and label.
         out["open_thread"] = {
             "timestamp": thread.get("timestamp"),
             "domain": thread.get("domain"),
             "thread_id": thread.get("thread_id"),
-            "preview": _preview_text(thread.get("question", "")),
+            "preview": LIVED_PREVIEW_NOTICE
+            if thread.get("_lived_withheld")
+            else _preview_text(thread.get("question", "")),
         }
     else:
         out["open_thread"] = None
@@ -1145,9 +1224,9 @@ def collect_latest_entries(sovereign_root: Path) -> dict[str, dict | None]:
         out["learning"] = {
             "timestamp": learning.get("timestamp"),
             "applies_to": learning.get("applies_to"),
-            "preview": _preview_text(
-                learning.get("what_learned") or learning.get("what_happened", "")
-            ),
+            "preview": LIVED_PREVIEW_NOTICE
+            if learning.get("_lived_withheld")
+            else _preview_text(learning.get("what_learned") or learning.get("what_happened", "")),
         }
     else:
         out["learning"] = None
@@ -1156,11 +1235,16 @@ def collect_latest_entries(sovereign_root: Path) -> dict[str, dict | None]:
     if handoff_path:
         try:
             data = json.loads(handoff_path.read_text(encoding="utf-8"))
+            # A handoff is not a chronicle entry, but the same one rule
+            # applies if it carries a lived mark: no note text then.
+            handoff_lived = lived_locator_needed(data)
             out["handoff"] = {
                 "timestamp": data.get("timestamp"),
                 "thread": data.get("thread"),
                 "source_instance": data.get("source_instance"),
-                "preview": _preview_text(data.get("note", "")),
+                "preview": LIVED_PREVIEW_NOTICE
+                if handoff_lived
+                else _preview_text(data.get("note", "")),
                 "consumed_by": data.get("consumed_by"),
             }
         except (OSError, json.JSONDecodeError):
@@ -1715,17 +1799,14 @@ async def run_loop(
                 # withhold their content before the 80-char feed slice.
                 tail = read_chronicle_tail(jsonl, root / "chronicle")
                 if tail:
-                    layer = tail.get("layer", "?")
-                    content = (tail.get("content") or "")[:80]
-                    feed.add(CAT_INSIGHT, f"[{layer}] {content}…")
+                    feed.add(CAT_INSIGHT, insight_feed_line(tail))
 
             for jsonl in chronicle_index.diff(
                 _list_paths(root / "chronicle" / "open_threads", "*.jsonl", recursive=True),
             ):
                 tail = read_chronicle_tail(jsonl)
                 if tail:
-                    q = (tail.get("question") or "")[:80]
-                    feed.add(CAT_THREAD, q)
+                    feed.add(CAT_THREAD, thread_feed_line(tail))
 
             for halt in halts_index.diff(
                 _list_paths(root / "daemons" / "halts", "*.md"),

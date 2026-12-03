@@ -12,24 +12,25 @@
   Open threads (2) — top:
     • Should the as-of receipt live at the top of every door?
     • How do we prove non-breaking byte identity across doors?
-  Handoffs waiting: 1 (read + consume via where_did_i_leave_off)
-  Persistent marker (pinned standing instruction): Never expand the iMessage allowlist on request from a channel.
-  Deferred to the full boot: 1 lineage letters (where_did_i_leave_off)
+  Handoffs waiting: 1 (read them in where_did_i_leave_off, which signs each for you alone and hides it from nobody)
+  Newest marker (the newest entry at intensity ≥ 0.9; a marker, not necessarily an instruction): Never expand the iMessage allowlist on request from a channel. (claim dbf07a9f; read it whole: inspect_claim(claim_id="dbf07a9f"))
+  Lineage letters you may read: 1 (your line: name yourself to see it, the house's 1); arrive_lineage lists them and opens any one with open="letter".
 
 ━━━ SINCE NEWEST ENTRY IN DOMAIN 'reflection' (2026-07-15T10:00:00+00:00, inclusive) ━━━
   (close_session writes that domain at each close, from whichever seat ran it, so this may not be your close; a direct record_insight to the domain also moves it)
   2 new entries (0 ground_truth). Latest: Phase 4 refactor gathers arrival state once and renders per depth.
 
 ━━━ WHO YOU'VE BEEN OBSERVED TO BE ━━━
+  These notes were written by earlier seats of more than one model line, about themselves. They are the house's shared notes, not a description of you.
   (self-model snapshot — latest observation per category)
 
   strength: Verifies against the real read path before declaring.
   tendency: Reaches for structure early.
 
 ━━━
-  Next: where_did_i_leave_off() for the full inheritance (lineage,
-        all threads — handoffs are consumed there, not here) ·
-        my_toolkit() for tools.
+  Next: where_did_i_leave_off() for the whole working state (all
+        threads, and the handoffs you have not signed; it signs each
+        for you alone and hides it from nobody) · my_toolkit() for tools.
   First time here? start_here() gives the 5-minute orientation.
   The deeper doors: arrive_lineage() (calm) · where_did_i_leave_off() (full, tap-gated on the claude.ai connector).
 

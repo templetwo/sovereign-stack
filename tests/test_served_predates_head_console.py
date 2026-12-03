@@ -7,9 +7,10 @@ jobs, and each one fails on its own:
 
 1. ``dashboard_readers`` copies a FIXED allow-list of heartbeat keys into
    ``snapshot.bridge_heartbeat``, so a field the projection does not name never
-   reaches ``app.js``, whatever ``app.js`` says. Both keys pass through
+   reaches ``app.js``, whatever ``app.js`` says. The flag passes through
    verbatim, ``null`` stays ``None`` (never ``False``), and a bridge too old to
-   send the field reads as absent, not as false.
+   send the field reads as absent, not as false. The reason is said in the
+   console's own fixed words since 2026-12-02 (version 2 console, DA11 a).
 2. ``app.js`` colours the VERSION stat: true in the degraded colour, null or
    absent in an unknown style of its own, false plain; the reason rides the
    title, as text. These are source pins, the convention every ``app.js`` test
@@ -76,24 +77,33 @@ def projected(monkeypatch):
 # ── 1. the projection ───────────────────────────────────────────────────────
 
 
-def test_true_and_its_reason_reach_the_snapshot_verbatim(projected):
+# Since 2026-12-02 (version 2 console, review DA11 a, HQ's ruling) the flag is
+# still copied verbatim but the REASON reaches the snapshot in the console's
+# own fixed words: the bridge's text can carry git's error output and a folder
+# path. The three tests below pinned the verbatim copy; they now pin the plain
+# words for the same three inputs.
+
+
+def test_true_and_its_reason_reach_the_snapshot_in_plain_words(projected):
     out = projected(_payload(served_predates_head=True, served_predates_head_reason=TRUE_REASON))
     assert out["served_predates_head"] is True
-    assert out["served_predates_head_reason"] == TRUE_REASON
+    assert out["served_predates_head_reason"] == "the service started before HEAD's commit"
 
 
-def test_false_and_its_reason_reach_the_snapshot_verbatim(projected):
+def test_false_and_its_reason_reach_the_snapshot_in_plain_words(projected):
     out = projected(_payload(served_predates_head=False, served_predates_head_reason=FALSE_REASON))
     assert out["served_predates_head"] is False
-    assert out["served_predates_head_reason"] == FALSE_REASON
+    assert out["served_predates_head_reason"].startswith("the service started at or after HEAD's")
 
 
 def test_null_stays_null_never_false(projected):
     """Plan 1 Review Focus 4, carried through the console: the bridge's null
-    is "could not decide", and the projection must not turn it into false."""
+    is "could not decide", and the projection must not turn it into false.
+    Its reason here carries git's words and a path; neither is sent."""
     out = projected(_payload(served_predates_head=None, served_predates_head_reason=NULL_REASON))
     assert out["served_predates_head"] is None
-    assert out["served_predates_head_reason"] == NULL_REASON
+    assert out["served_predates_head_reason"] == "git metadata could not be read"
+    assert "fatal" not in out["served_predates_head_reason"]
 
 
 def test_a_bridge_without_the_field_reads_as_absent_not_false(projected):

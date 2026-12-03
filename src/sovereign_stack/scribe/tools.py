@@ -388,11 +388,19 @@ SCRIBE_TOOLS: list[ToolSpec] = [
                 },
                 "start_date": {
                     "type": "string",
-                    "description": "ISO8601 lower bound (e.g. '2026-04-01'). Inclusive.",
+                    "description": (
+                        "ISO8601 lower bound (e.g. '2026-04-01'). Inclusive, compared as a "
+                        "moment. Without a zone it is the owner's local time: a bare date "
+                        "is the start of that local day."
+                    ),
                 },
                 "end_date": {
                     "type": "string",
-                    "description": "ISO8601 upper bound. Inclusive.",
+                    "description": (
+                        "ISO8601 upper bound. Inclusive, compared as a moment. Without a "
+                        "zone it is the owner's local time, and a bare date runs to the "
+                        "end of that local day."
+                    ),
                 },
                 "domain_contains": {
                     "type": "string",

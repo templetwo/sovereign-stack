@@ -110,7 +110,6 @@ class TestModelFamilyResolvesGpt:
     @pytest.mark.parametrize(
         "instance_id",
         [
-            "gptx-1",  # a different vendor that merely starts with the letters
             "unknown",
             "",
             "OpenAI seat — gpt-6-astra (openai_bridge)",  # decorated, not bare
@@ -118,6 +117,13 @@ class TestModelFamilyResolvesGpt:
     )
     def test_non_gpt_ids_still_resolve_to_none(self, instance_id: str) -> None:
         assert _model_family(instance_id) is None
+
+    def test_a_vendor_that_merely_starts_with_the_letters_is_not_gpt(self) -> None:
+        """WAS a None pin on 'gptx-1'. Since the owner's ruling R5 (2026-12-02)
+        the general rule gives every family a seat names its own line, so
+        'gptx-1' is the line 'gptx': still never the gpt line."""
+        assert _model_family("gptx-1") == "gptx"
+        assert not _letter_matches_reader("gpt", "gptx-1")
 
     def test_decorated_string_hides_family_mail_exactly_as_it_does_for_claude(
         self,
@@ -159,12 +165,18 @@ class TestDocumentedLimits:
         assert _model_family("Claude-fable-5-1") is None
         assert _model_family("claude-fable-5-1") == "claude-fable"
 
-    @pytest.mark.parametrize("instance_id", ["o4-pro", "o3-mini", "codex-1"])
+    @pytest.mark.parametrize("instance_id", ["o4-pro", "o3-mini"])
     def test_openai_ids_outside_the_gpt_line_resolve_to_none(self, instance_id: str) -> None:
-        """This change covers the GPT LINE, not OpenAI generally. An o-series or
-        codex-branded seat still arrives with no family — worth knowing before
-        anyone reports OpenAI as covered."""
+        """This change covers the GPT LINE, not OpenAI generally. An o-series
+        seat still arrives with no family (its first part carries a digit, so
+        the general rule of 2026-12-02 cannot read it; the owner may map it in
+        owner.json) — worth knowing before anyone reports OpenAI as covered.
+        'codex-1' WAS pinned here as None; since the owner's ruling R5 it is the
+        line 'codex' by the general rule."""
         assert _model_family(instance_id) is None
+
+    def test_codex_now_has_its_own_line(self) -> None:
+        assert _model_family("codex-1") == "codex"
 
 
 class TestClaudeResolutionIsUnchanged:

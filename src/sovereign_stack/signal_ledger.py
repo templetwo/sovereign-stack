@@ -67,6 +67,7 @@ from typing import Any
 
 from mcp.types import Tool
 
+from .atomic_io import replace_file_atomically
 from .dispatch_context import REFUSED_IDENTITY_ARGUMENTS, caller_seat
 from .memory import iter_thread_shards
 from .nape_daemon import HonkNotFound, NapeDaemon, is_informational_honk
@@ -1092,7 +1093,9 @@ def _write_scan_marker(
         rec["scan_seconds"] = round(float(scan_seconds), 3)
     if guardian_observation is not None:
         rec["guardian_observation"] = guardian_observation
-    path.write_text(json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
+    # The certificate is rewritten every scan: swap it in whole (atomic_io),
+    # so a crash mid-write cannot leave a torn marker.
+    replace_file_atomically(path, json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
     return rec
 
 
@@ -1192,12 +1195,40 @@ def _row(
     return row
 
 
+# ── WHOSE QUEUE A NEW SIGNAL LANDS IN WHEN THE CALLER NAMES NONE ─────────────
+# (version 2, 2026-12-02; a limit named under "One repository"
+# in the build plan.) The default was one house's watch-seat name, written in
+# code, so a fresh Stack's first heartbeat wrote rows naming a seat that Stack
+# never had. Now the name comes from the owner's settings, owner.json
+# `signal_owner` (owner.signal_owner), read from the root the ledger is
+# written under; with no setting the row names nobody, NOBODY below. `owner`
+# is assignment only and is read in no condition (it is shown, never
+# compared), so the word changes what a row says, not what it does. Rows
+# already written keep their owner. A caller that names an owner is
+# unchanged; an empty owner is still refused by open_signal.
+NOBODY = "unassigned"
+
+
+def default_signal_owner(root: Path | None = None) -> str:
+    """owner.json `signal_owner` under ``root`` (the Stack's root when None),
+    else NOBODY. Never raises."""
+    from . import owner as owner_mod
+
+    name, _problem = owner_mod.signal_owner(root)
+    return name or NOBODY
+
+
+def _resolve_owner(owner: str | None, root: Path | None) -> str:
+    """The caller's owner as given, or the default when the caller named none."""
+    return default_signal_owner(root) if owner is None else owner
+
+
 def open_signal(
     *,
     source: str,
     native_id: str,
     produced_at: str,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     root: Path | None = None,
     kind: str | None = None,
     concern: str | None = None,
@@ -1210,6 +1241,7 @@ def open_signal(
     must never become, the identity of whoever later closes it; see
     ``ack_signal``.
     """
+    owner = _resolve_owner(owner, root)
     if source not in SOURCES:
         raise ValueError(f"unknown source {source!r}")
     native = _native_id_text(native_id)
@@ -1365,7 +1397,7 @@ def ack_signal(
             signal_id=signal_id,
             source=prev["source"],
             produced_at=prev.get("produced_at") or now,
-            owner=prev.get("owner") or "watch-2/3",
+            owner=prev.get("owner") or NOBODY,
             state=state,
             reason=reason.strip(),
             closed_by=actor,
@@ -1484,6 +1516,12 @@ def _mirror_close_to_nape(
     if record is None:
         return {"status": "already_acked", "honk_id": honk_id}
     return {"status": "written", "honk_id": honk_id, "ack_id": record.get("ack_id")}
+
+
+# Where list_signals places an unreadable or missing opened_at: before every
+# real moment, the place the old text sort gave an empty one (set 2026-12-01
+# with the move to moment order; not a limit, nothing is ever cut off by it).
+_UNREADABLE_FIRST = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _parse_dt(raw: str | None) -> datetime | None:
@@ -2149,7 +2187,7 @@ def _degrade(status: str, skipped: int) -> str:
 
 def scan_honks(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
@@ -2165,6 +2203,7 @@ def scan_honks(
     cost of a re-read is what the sweep's ledger index (see `_ScanIndex`) is
     there to make affordable. The two fixes are not alternatives.
     """
+    owner = _resolve_owner(owner, root)
     honk_path = root / "nape" / "honks.jsonl"
     ack_path = root / "nape" / "acks.jsonl"
     pairs = [("nape/honks.jsonl", honk_path), ("nape/acks.jsonl", ack_path)]
@@ -2258,11 +2297,12 @@ def scan_honks(
 
 def scan_watchman(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
 ) -> ScanResult:
+    owner = _resolve_owner(owner, root)
     spool_path = root / "watchman" / "spool.jsonl"
     prev_map = _prev_shards(prev)
     if (
@@ -2300,7 +2340,7 @@ def scan_watchman(
 
 def scan_proposals(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
@@ -2318,6 +2358,7 @@ def scan_proposals(
     arbitrary on a full sweep; skipping one can change which. Same ambiguity,
     same blast radius, not made worse here.
     """
+    owner = _resolve_owner(owner, root)
     n = 0
     skipped = 0
     notes: list[str] = []
@@ -2395,11 +2436,12 @@ def scan_proposals(
 
 def scan_halts(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
 ) -> ScanResult:
+    owner = _resolve_owner(owner, root)
     return _scan_file_source(
         root,
         owner,
@@ -2416,11 +2458,12 @@ def scan_halts(
 
 def scan_decisions(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
 ) -> ScanResult:
+    owner = _resolve_owner(owner, root)
     return _scan_file_source(
         root,
         owner,
@@ -2755,7 +2798,7 @@ def _guardian_close_row(rec: dict, reason: str) -> dict:
         signal_id=rec["signal_id"],
         source="guardian",
         produced_at=rec.get("produced_at") or now,
-        owner=rec.get("owner") or "watch-2/3",
+        owner=rec.get("owner") or NOBODY,
         state="acted",
         reason=reason,
         closed_by=GUARDIAN_SWEEP_CLOSER,
@@ -2774,7 +2817,7 @@ def _guardian_reopen_row(rec: dict, t_probe: datetime, concern: str | None) -> d
         signal_id=rec["signal_id"],
         source="guardian",
         produced_at=_ledger_ts(t_probe),
-        owner=rec.get("owner") or "watch-2/3",
+        owner=rec.get("owner") or NOBODY,
         state="open",
         reason=None,
         closed_by=None,
@@ -2855,7 +2898,7 @@ def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict | No
             signal_id=sid,
             source="guardian",
             produced_at=earliest.get("produced_at") or now,
-            owner=earliest.get("owner") or "watch-2/3",
+            owner=earliest.get("owner") or NOBODY,
             state="open",
             reason=None,
             closed_by=None,
@@ -2872,7 +2915,7 @@ def _guardian_adopted_row(sid: str, native: str, group: list[dict]) -> dict | No
             signal_id=sid,
             source="guardian",
             produced_at=closed_pick.get("produced_at") or now,
-            owner=closed_pick.get("owner") or "watch-2/3",
+            owner=closed_pick.get("owner") or NOBODY,
             state=closed_pick["state"],
             reason=closed_pick.get("reason"),
             closed_by=closed_pick.get("closed_by"),
@@ -2960,7 +3003,7 @@ def _guardian_probe_class(payload: dict, issues: list, skipped: int) -> str:
 
 def scan_guardian(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     provider=None,
     prev: dict | None = None,
     prev_status: str | None = None,
@@ -2986,6 +3029,7 @@ def scan_guardian(
     Order: adoption, classify, present set and outage counters, open new
     identities, walk the rows once, build the new block.
     """
+    owner = _resolve_owner(owner, root)
     from . import guardian_tools
 
     t_sweep = _parse_dt(_now()) or datetime.now(timezone.utc)
@@ -3322,7 +3366,7 @@ def _may_reopen(latest: dict, source_produced_at: str) -> bool:
 
 def scan_threads(
     root: Path,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     prev: dict | None = None,
     prev_status: str | None = None,
     deadline: float | None = None,
@@ -3374,6 +3418,7 @@ def scan_threads(
     as ``thread:"ok"`` and the heartbeat reported a healthy zero for a source
     it could not open. Every non-ok status is now carried into the marker.
     """
+    owner = _resolve_owner(owner, root)
     d = root / "chronicle" / "open_threads"
     if not d.is_dir():
         return ScanResult(0, "ok")
@@ -3583,7 +3628,7 @@ def _log_diagnostic(root: Path | None, label: str, exc: BaseException) -> None:
 
 def scan_all(
     root: Path | None = None,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     guardian_provider=None,
     *,
     budget_seconds: float | None = None,
@@ -3611,6 +3656,7 @@ def scan_all(
     not by a new one. Its previous watermarks are carried forward untouched so
     the next sweep resumes where this one stopped instead of starting over.
     """
+    owner = _resolve_owner(owner, root)
     r = _root(root)
     budget = scan_budget_seconds() if budget_seconds is None else float(budget_seconds)
     started = time.monotonic()
@@ -3958,7 +4004,7 @@ def refresh_in_flight(root: Path | None = None) -> dict | None:
 
 def ensure_scanned(
     root: Path | None = None,
-    owner: str = "watch-2/3",
+    owner: str | None = None,
     guardian_provider=None,
     *,
     now: datetime | None = None,
@@ -3995,6 +4041,7 @@ def ensure_scanned(
     an explicit error rather than serving the previous marker's counts, which
     would be "stale but ok" — the exact shape the review named.
     """
+    owner = _resolve_owner(owner, root)
     try:
         # THE DECISION IS MADE ON THIS THREAD, BEFORE ANY WORKER EXISTS.
         # A refusal must never be reachable only by waiting on a future: the
@@ -4204,13 +4251,9 @@ WITHHELD_UNEVALUATED = "[withheld: provenance not evaluated]"
 # leaving those fields was withholding nothing.
 WITHHELD_ORIGIN_FIELD = "[withheld: carries the withheld concern]"
 
-# BOUNDED READ, with the bound named. The index is consulted on every list
-# read, so an unbounded read here is a read-amplification the display boundary
-# cannot afford — and a file that has grown past this is a fact worth failing
-# on rather than truncating through. The live index is 2,275 bytes / 4 records
-# (measured 2026-09-06), so this is roughly three orders of magnitude of head
-# room.
-PROTECTED_INDEX_MAX_BYTES = 4 * 1024 * 1024
+# BOUNDED READ: the bound is protected.PROTECTED_LIST_MAX_BYTES (one value, one
+# place, with its reasons there), applied by the shared reader to what it
+# actually reads (2026-12-02; this module carried its own copy before).
 
 
 def protected_index_path(root: Path | None = None) -> Path:
@@ -4228,61 +4271,38 @@ def _protected_fold(root: Path | None = None) -> tuple[dict[str, dict], str | No
         error, and the caller withholds EVERY concern.
       * **readable** — fold it and judge each row against it.
 
-    THIS READER IS STRICTER THAN ``protected.load_protected``, deliberately.
-    That one skips corrupt lines (the chronicle read convention, right for a
-    recall surface). Here a skipped line could be the very designation that
-    should have withheld the row we are about to print, so a malformed line
-    fails the whole read instead.
+    ONE READER (2026-12-02, the version 2 build-out). Whether the list can be
+    read is decided by the Stack's shared strict reader,
+    ``protected.load_protected`` (the Descent's rule: absent only when lstat
+    finds no entry, a regular file, read whole, UTF-8, every non-blank line an
+    object with a known action and a text claim id). When it refuses, the
+    error is its refusal, word for word, which names the file only as
+    protected.jsonl under the chronicle folder. Two checks of this reader's
+    own stay ON TOP of that rule and refuse in the same words: the read bound
+    (protected.PROTECTED_LIST_MAX_BYTES, enforced by the shared reader on the
+    bytes it reads), and a claim id that is empty or only spaces (the shared
+    rule takes any text; this reader refused such a line before and still
+    does). Absent means what the shared reader says it means: lstat finds no
+    entry. Any other failure to look at the file refuses.
     """
-    path = protected_index_path(root)
-    if not path.exists():
-        return {}, None
-    try:
-        size = path.stat().st_size
-        if size > PROTECTED_INDEX_MAX_BYTES:
-            return {}, (
-                f"protected_index_unbounded:{size} bytes exceeds the "
-                f"{PROTECTED_INDEX_MAX_BYTES}-byte read bound"
-            )
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return {}, f"protected_index_unreadable:{exc.__class__.__name__}"
     from . import protected as protected_module
 
-    records: list[dict] = []
-    for i, line in enumerate(text.splitlines(), start=1):
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            rec = json.loads(raw)
-        except json.JSONDecodeError:
-            return {}, f"protected_index_malformed:line {i}"
-        if not isinstance(rec, dict):
-            return {}, f"protected_index_malformed:line {i} is not an object"
-        # ── R2: STRUCTURE, NOT JUST SYNTAX ──────────────────────────────────
-        # `fold_protected` SILENTLY SKIPS a row whose action is missing or
-        # whose claim id is not a string — the right convention for a recall
-        # surface, and a fail-open here. The reviewer replaced a real
-        # designation with the valid JSON `{"claim_id": "<the same id>"}` and
-        # the fold came back EMPTY AND HEALTHY: no error, zero withheld, the
-        # designated body printed. A row that is valid JSON and uninterpretable
-        # as a designation is exactly as disqualifying as a parse failure —
-        # in both cases we cannot say what is designated.
-        action = rec.get("action")
-        if action not in protected_module.PROTECTED_ACTIONS:
-            return {}, (
-                f"protected_index_malformed:line {i} has no usable action "
-                f"(expected one of {list(protected_module.PROTECTED_ACTIONS)}, got {action!r})"
+    path = protected_index_path(root)
+    try:
+        records = protected_module.load_protected(
+            path, max_bytes=protected_module.PROTECTED_LIST_MAX_BYTES
+        )
+    except protected_module.ProtectedLedgerUnreadable as exc:
+        return {}, str(exc)
+    for lineno, rec in enumerate(records, start=1):
+        # R2 (kept): a designation whose claim id is blank names nothing, and
+        # this reader has always refused the list rather than guess.
+        if not rec["claim_id"].strip():
+            return {}, str(
+                protected_module.unreadable_list_refusal(
+                    path, f"designation {lineno} has an empty claim id"
+                )
             )
-        cid = rec.get("claim_id")
-        if not isinstance(cid, str) or not cid.strip():
-            return {}, (
-                f"protected_index_malformed:line {i} has no usable claim_id "
-                f"(expected a non-empty string, got {type(cid).__name__})"
-            )
-        records.append(rec)
-
     return protected_module.fold_protected(records), None
 
 
@@ -4488,7 +4508,17 @@ def list_signals(
         for r in rows:
             if r.get("source") == "guardian":
                 r["observation"] = observation_for(r.get("signal_id"))
-    rows.sort(key=lambda r: (r.get("opened_at") or "", r.get("signal_id") or ""))
+    # Oldest first by MOMENT, through this ledger's own reader (_parse_dt, the
+    # rule the adoption pass above already orders produced_at by), never by
+    # the text: a "-05:00" produced_at sorts by its UTC moment. Unreadable or
+    # missing stamps keep the old place (first) and their old text order.
+    rows.sort(
+        key=lambda r: (
+            _parse_dt(r.get("opened_at")) or _UNREADABLE_FIRST,
+            str(r.get("opened_at") or ""),
+            r.get("signal_id") or "",
+        )
+    )
     bounded = max(1, min(int(limit or LIST_DEFAULT_LIMIT), LIST_MAX_LIMIT))
     return rows[:bounded]
 

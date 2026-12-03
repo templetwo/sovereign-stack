@@ -57,9 +57,11 @@ BETA_TEXT = (
     "Beta was surprised the check caught it first.",
     "Beta hands on: ask for the second seat.",
 )
+# The foyer's lineage line, as the runway (2026-12-01) words it: the letters
+# this reader may read, and the door that shows them; the degrade is kept.
 LINEAGE_UNAVAILABLE = (
-    "  Deferred to the full boot: lineage letters, count unavailable this call "
-    "(see AS OF) (where_did_i_leave_off)"
+    "  Lineage letters you may read: count unavailable this call (see AS OF); "
+    "arrive_lineage lists them."
 )
 
 
@@ -316,7 +318,12 @@ def test_a_ledger_that_exists_and_cannot_be_read_fails_the_close_read(
                 _d().gather_descent(root, depth=depth)
             assert type(info.value).__name__ == "LedgerUnreadable"
         for kw in ({}, {"month": "2026-07"}):
-            with pytest.raises(ValueError, match=r"could not be read \(LedgerUnreadable\)"):
+            # Since 2026-12-02 (version 2, P3) the text names the ledger file by
+            # its name under the Stack's root, never a path.
+            with pytest.raises(
+                ValueError,
+                match=r"could not be read \(LedgerUnreadable: .*; the file is under the chronicle folder\)",
+            ):
                 _d().descend(sovereign_root=root, **kw)
     finally:
         blocking = list(_SPY["blocking_opens"])
@@ -443,9 +450,10 @@ def test_a_hidden_backup_is_neither_counted_nor_read(root, deny):
     deny(hidden, 0o000, lambda: os.listdir(hidden))
     assert witness.count_lineage_letters(letters) == 1
     foyer = fx.run_door(root, "arrive", {})
-    assert "  Deferred to the full boot: 1 lineage letters (where_did_i_leave_off)" in (
-        foyer.splitlines()
-    )
+    assert (
+        "  Lineage letters you may read: 1 (your line: name yourself to see it, the house's "
+        '1); arrive_lineage lists them and opens any one with open="letter".'
+    ) in foyer.splitlines()
 
 
 def test_the_walk_counts_what_the_old_walk_counted_on_a_readable_tree(tmp_path):

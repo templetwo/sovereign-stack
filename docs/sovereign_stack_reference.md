@@ -252,7 +252,7 @@ curl -X POST http://127.0.0.1:8100/api/comms/send \
 
 ## License
 
-CC BY 4.0. All code open source.
+PolyForm-Noncommercial-1.0.0, source-available, since 2026-12-01: see [../LICENSE](../LICENSE) and [../NOTICE](../NOTICE). (This line read "CC BY 4.0. All code open source." before; the earlier licence texts are in [../LICENSES/](../LICENSES/).)
 
 ---
 

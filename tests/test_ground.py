@@ -62,6 +62,14 @@ CATCH_KWARGS: dict = {
 }
 
 
+# A catch that is NOT a lived entry: a receipt instead of the human
+# attestation. lived.is_lived counts vantage "human_attestation" as lived, and
+# since the runway (2026-12-01) no door prints a lived entry's content; the
+# boot-row tests below are about the row's shape, so they use this form.
+# test_an_attested_catch_shows_as_a_lived_row pins the attested form.
+NOT_LIVED = {"vantage": None, "verified_by": [{"kind": "cmd", "ref": "fixture receipt"}]}
+
+
 def _record(root: Path, **overrides) -> str:
     kwargs = {**CATCH_KWARGS, **overrides}
     return ground.record_catch(chronicle_root=root, **kwargs)
@@ -555,6 +563,7 @@ class TestFormatTheGround:
             caught="HQ",
             caught_by="compass",
             content="five refusals heard as a mirror",
+            **NOT_LIVED,
         )
         lines = witness.format_the_ground(tmp_path)
         assert lines[0] == "━━━ THE GROUND ━━━"
@@ -573,7 +582,7 @@ class TestFormatTheGround:
         not, until now."""
         root = _chronicle(tmp_path)
         for i, date in enumerate(["2026-07-08", "2026-07-12", "2026-07-10", "2026-07-09"]):
-            _record(root, occurred_at=date, caught=f"seat{i}", content=f"catch {date}")
+            _record(root, occurred_at=date, caught=f"seat{i}", content=f"catch {date}", **NOT_LIVED)
 
         lines = witness.format_the_ground(tmp_path)
         one_liners = [ln for ln in lines if ln.startswith("  ·")]
@@ -588,11 +597,22 @@ class TestFormatTheGround:
     def test_default_variant_truncates_long_content_to_200_chars(self, tmp_path):
         root = _chronicle(tmp_path)
         long_narrative = "y" * 300
-        _record(root, content=long_narrative)
+        _record(root, content=long_narrative, **NOT_LIVED)
         lines = witness.format_the_ground(tmp_path)
         joined = "\n".join(lines)
         assert long_narrative not in joined
         assert "…" in joined
+
+    def test_an_attested_catch_shows_as_a_lived_row(self, tmp_path):
+        """The runway (2026-12-01): a catch with vantage human_attestation is
+        a lived entry by lived.is_lived, so the boot row shows its date and
+        label and how to read it, and no word of its content."""
+        root = _chronicle(tmp_path)
+        _record(root, content="QUIETWORD attested catch text")
+        joined = "\n".join(witness.format_the_ground(tmp_path))
+        assert "QUIETWORD" not in joined
+        assert "lived entry · label: the-ground,catch,self" in joined
+        assert "inspect_claim(claim_id=" in joined
 
     def test_calm_variant_shape(self, tmp_path):
         root = _chronicle(tmp_path)
@@ -773,7 +793,7 @@ class TestTheGroundBootWiring:
             would_have_cost="a risky deploy shipped unsupervised",
             actual_cost="nothing",
             content="five refusals heard as a mirror",
-            vantage="human_attestation",
+            verified_by=[{"kind": "cmd", "ref": "fixture receipt"}],
             chronicle_root=chronicle,
         )
         with _doors_at(root):

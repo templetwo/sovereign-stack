@@ -82,6 +82,8 @@ def fixture_chronicle(tmp_path: Path) -> dict:
     """
     root = tmp_path / "chronicle"
     (root / "insights").mkdir(parents=True)
+    # Empty protected list, as on a real root (an absent one warns).
+    (root / "protected.jsonl").touch()
 
     recs: dict[str, dict] = {}
 

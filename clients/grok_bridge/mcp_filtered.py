@@ -55,9 +55,13 @@ from bridge_core import (
     verify_at_door,
 )
 from bridge_core.interceptor import verify_proposal
+from bridge_core.retired import retired_name_answer
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.types import TextContent
+
+from sovereign_stack.owner import cap, read_owner
+from sovereign_stack.runway import static_guide_text
 
 from .rings import RING_1_TOOLS, is_grok_specific, is_ring_3
 from .tool_adapter import (
@@ -96,7 +100,10 @@ SUBSTRATE = "grok-xai"
 
 # ── Filtered MCP server ───────────────────────────────────────────────────────
 
-bridge_server = Server("sovereign-grok-bridge")
+# The guide as this server's MCP `instructions` (the runway, addendum 2,
+# 2026-12-01): read by the client in the initialize result, before any tool.
+# Text only; which tools this connector serves is unchanged.
+bridge_server = Server("sovereign-grok-bridge", instructions=static_guide_text())
 
 
 @bridge_server.list_tools()
@@ -123,6 +130,20 @@ async def handle_bridge_tool(name: str, arguments: dict):
         if name == "grok_welcome":
             logger.info("grok_welcome called via /grok/sse")
             return await call_grok_welcome()
+
+    # A name the server has RETIRED gets the server's own retirement text, in
+    # process, never by proxying it (door-matches-house build, 2026-12-01). It
+    # was the Ring-3 refusal below, which said nothing about why or what to use.
+    # Only names already refused as Ring 3 reach this: no routing changes.
+    if is_ring_3(name):
+        from .rings import RING_2_TOOLS as _RING_2
+
+        retired = retired_name_answer(
+            name, door="the Grok bridge", callable_here=RING_1_TOOLS | _RING_2
+        )
+        if retired is not None:
+            logger.info("Retired-name call on /grok/sse: %s", name)
+            return [TextContent(type="text", text=retired)]
 
     # Ring 3 defence in depth
     if is_ring_3(name):
@@ -257,7 +278,7 @@ async def handle_bridge_tool(name: str, arguments: dict):
                 text=(
                     f"Ring 2 is currently disabled on /grok/sse — first "
                     f"crossing is Ring 1 only per Grok's spec.\n"
-                    f"Anthony will enable Ring 2 after first-touch "
+                    f"{cap(read_owner().who())} will enable Ring 2 after first-touch "
                     f"verification is clean.\n"
                     f"Tool '{name}' will be callable then; the proposal "
                     f"queue will route the call to "
@@ -314,9 +335,10 @@ async def handle_bridge_tool(name: str, arguments: dict):
                 f"risk: {p.risk_level} — {', '.join(p.risk_reasons)}\n"
                 f"layer: {p.proposed_layer}\n"
                 f"status: {p.status}\n\n"
-                f"This proposal requires Anthony's approval before any Stack write.\n"
-                f"Run: bridge --source=grok approve {p.proposal_id[:8]}\n"
-                f"     bridge --source=grok commit {p.proposal_id[:8]} --live"
+                f"This proposal requires {read_owner().whose()} approval before any "
+                f"Stack write.\n"
+                f"Run: bridge --source=grok approve {p.proposal_id[:8]} --by <your name>\n"
+                f"     bridge --source=grok commit {p.proposal_id[:8]} --live --by <your name>"
             ),
         )]
 

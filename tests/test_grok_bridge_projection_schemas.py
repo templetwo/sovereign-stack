@@ -200,7 +200,13 @@ def test_the_parity_denominator_is_pinned_so_it_cannot_shrink_silently():
     )
     # A floor, not a fixed count: the allowlist grows. Vacuity is the failure
     # mode being closed here — a parity loop over an empty set passes.
-    assert len(_remote_names()) >= 30
+    # 30 -> 20 on 2026-12-02 (HQ's version-2 tool work): the version-2
+    # retirement took twelve names out of CANONICAL_RING_1 (nine, then the
+    # three message-board tools), so 34 remote names became 22, and 23 once the
+    # heartbeat joined (R15 A). 20 still refuses vacuity and leaves room for a
+    # few later retirements without a false red; a list under 20 fails here
+    # and names the list.
+    assert len(_remote_names()) >= 20, sorted(_remote_names())
 
 
 @pytest.mark.parametrize("mode", ["live", "registry"])

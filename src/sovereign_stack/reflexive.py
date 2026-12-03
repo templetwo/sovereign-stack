@@ -32,7 +32,10 @@ from pathlib import Path
 from typing import Any
 
 from .handoff import HandoffEngine
+from .instants import stamp_key
 from .memory import ExperientialMemory, _parse_iso
+from .protected import withhold_coupled
+from .stack_time import owner_zone_name, shown_stamp
 from .witness import days_old as _days_old
 
 
@@ -301,7 +304,7 @@ class ReflexiveSurface:
             )
 
         result.sort(
-            key=lambda r: (r["_score"], r.get("timestamp", "")),
+            key=lambda r: (r["_score"], *stamp_key(r.get("timestamp"))),
             reverse=True,
         )
         return result
@@ -530,7 +533,9 @@ class PerTurnPriors:
                 kept_threads += 1
 
             kept_insights = 0
-            for ins in resonance.get("related_insights", [])[: k + 2]:
+            # Protected-source §5.3/§5.4: the priors block is a one-line preview
+            # and cannot carry stakes; coupled entries are withheld here.
+            for ins in (withhold_coupled(resonance.get("related_insights", [])) or [])[: k + 2]:
                 if kept_insights >= k:
                     break
                 sig = _item_signature("insight", ins)
@@ -656,10 +661,15 @@ class PerTurnPriors:
     def _short_time(ts: str | None) -> str:
         if not ts:
             return "?"
-        dt = _parse_iso(ts)
-        if dt is None:
+        # The owner's local clock (Local Time Law, part 3; display only). A
+        # stamp that cannot be read is shown as stored, as before.
+        local = shown_stamp(ts, 16)
+        if _parse_iso(ts) is None or len(local) < 16:
             return str(ts)[:16]
-        return dt.strftime("%H:%M")
+        # Say the zone beside the clock time (review LT6, 2026-12-02): "20:36
+        # America/New_York", so the reader knows whose clock it is.
+        zone = owner_zone_name()
+        return f"{local[11:16]} {zone}" if zone else local[11:16]
 
     # ── Auxiliary retrieval ──
 
@@ -707,7 +717,7 @@ class PerTurnPriors:
             return None
         if not items:
             return None
-        items_sorted = sorted(items, key=lambda u: str(u.get("timestamp", "")))
+        items_sorted = sorted(items, key=lambda u: stamp_key(u.get("timestamp")))
         return items_sorted[0]
 
     # ── Freshness log ──

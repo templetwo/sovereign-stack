@@ -96,17 +96,18 @@ class TestInsightRecordedDuringARewriteSurvives:
         )
 
         read_done = threading.Event()
-        real_write_text = Path.write_text
+        real_replace = metabolism.replace_file_atomically
 
-        def paused_write_text(self, *args, **kwargs):
-            # Fires between metabolism's read_text and its write_text: the exact
-            # window an append disappears into. Hold it open, let the appender in.
-            if self == target:
+        def paused_replace(path, *args, **kwargs):
+            # Fires between metabolism's read_text and its rewrite (now the
+            # crash-safe replace in atomic_io): the exact window an append
+            # disappears into. Hold it open, let the appender in.
+            if Path(path) == target:
                 read_done.set()
                 time.sleep(_WINDOW_SECONDS)
-            return real_write_text(self, *args, **kwargs)
+            return real_replace(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "write_text", paused_write_text)
+        monkeypatch.setattr(metabolism, "replace_file_atomically", paused_replace)
 
         appended: list[str] = []
 
@@ -128,6 +129,7 @@ class TestInsightRecordedDuringARewriteSurvives:
         writer.start()
         metabolism._archive_test_artifacts_impl(chronicle)
         writer.join(timeout=30)
+        assert read_done.is_set(), "the rewrite window was never opened: this test proved nothing"
         assert not writer.is_alive(), "the appender never returned — deadlock"
         assert appended, "record_insight did not run"
 
@@ -157,14 +159,15 @@ class TestInlineWritersTakeTheLockToo:
         assert target.exists()
 
         read_done = threading.Event()
-        real_open = open
+        real_replace = memory_module.replace_file_atomically
 
-        def paused_open(file, mode="r", *args, **kwargs):
-            handle = real_open(file, mode, *args, **kwargs)
-            if str(file) == str(target) and "w" in mode:
+        def paused_replace(path, *args, **kwargs):
+            # Fires at the rewrite (the crash-safe replace in atomic_io), after
+            # the read: hold the window open, let the appender in.
+            if str(path) == str(target):
                 read_done.set()
                 time.sleep(_WINDOW_SECONDS)
-            return handle
+            return real_replace(path, *args, **kwargs)
 
         appended = threading.Event()
 
@@ -179,10 +182,11 @@ class TestInlineWritersTakeTheLockToo:
 
         writer = threading.Thread(target=appender)
         writer.start()
-        monkeypatch.setattr("builtins.open", paused_open)
+        monkeypatch.setattr(memory_module, "replace_file_atomically", paused_replace)
         mem.resolve_thread("lockdom", "first question", "answered", session_id="s1")
         monkeypatch.undo()
         writer.join(timeout=30)
+        assert read_done.is_set(), "the rewrite window was never opened: this test proved nothing"
         assert appended.is_set(), "record_open_thread never returned — deadlock"
 
         questions = [e.get("question") for e in _entries(target)]

@@ -13,6 +13,157 @@ _Nothing yet._
 
 ---
 
+## [2.0.2] - 2026-12-02
+
+A patch release that changes wording only. Comments, docstrings and test values were cleaned of three kinds of text that meant nothing to a reader of the code, or did not belong in it: a few words left over from a quotation an earlier release removed, the owner's first name beside the description of the lived layer, and the names of the internal build steps that wrote a comment.
+
+Nothing a seat sees or does changed: every tool, door, description and refusal reads and behaves as in 2.0.1, and no tool is added or retired (`list_tools()` publishes 40). Nothing already written in a Stack's record is touched. There is nothing to do when you upgrade.
+
+---
+
+## [2.0.1] - 2026-12-02
+
+A patch release with two changes the owner ruled on 2026-12-02. Nothing already written in a Stack's record is rewritten, restamped or migrated, and no tool is added or retired (`list_tools()` publishes 40, as in 2.0.0).
+
+### What to do when you upgrade
+
+- **The boot greeting is now off unless you ask for it.** If you want the full door's scribe greeting, set `SCRIBE_BOOT_GREETING` to `on`, `1`, `true` or `yes` (any case) wherever the Stack's environment is set (a launchd job's environment, for one). If you had it on by leaving the variable unset, it is now off. Any other value, an empty one or one with spaces included, is off.
+- **Restart the Stack and the bridge** so they load the new code, as for 2.0.0.
+
+### Changed
+
+- **The boot greeting is off by default.** The greeting `where_did_i_leave_off` runs calls a paid outside service when a key is present, and an unset `SCRIBE_BOOT_GREETING` used to mean on. Now only `on`, `1`, `true` and `yes` (any case) turn it on. Off, the door spawns no greeting session, builds no model client, makes no model call and shows no SCRIBE block. `SCRIBE_BOOT_INJECT` keeps its own default.
+- **The two refusals about protected records name no kind of person.** The refusal a seat is sent when it asks for a designated record by id, and the refusal sent when the designation list cannot be read, now speak of the owner's protected records (with the owner's name from `owner.json` where one is set). What is refused, when, and to whom is unchanged: the same calls get the same status, the same `failure_class` and the same audit reason.
+
+---
+
+## [2.0.0] - 2026-12-02
+
+The first release since 1.23.0 (2026-10-23). The version is 2 because tools are removed and the doors change, which can break a client that expects the old ones. It is 138 commits on the main line from the last public commit, 7a76bbd, to 101aa25 (`git rev-list --count --first-parent 7a76bbd..101aa25`), then this release's own commits; the nine public commits between 1.23.0 and 7a76bbd are listed below, and the bridge's own history came into this repository with the join. At 101aa25 with this release's version and changelog commits on top, the Stack suite gives 6764 passed, 15 skipped and the bridge suite 853 passed, 3 skipped (1.23.0: 4778 passed, 6 skipped, Stack only); the two commits that make the version follow the tree come after and add their own tests.
+
+Nothing already written in a Stack's record is rewritten, restamped or migrated by this release.
+
+### What breaks when you upgrade
+
+1. **Thirteen tools are retired.** `list_tools()` publishes 40, down from 53 at 1.23.0 (`stack_manifest.json` at 1.23.0; `list_tools()` at this release). Their code stays in the tree and the files they read stay on disk. Un-retiring one takes more than the server: delete its entry in `server.RETIRED_TOOLS`, then add it back to each door's own list that this release took it out of (the ChatGPT and Grok doors' shared ring list in `clients/bridge_core/rings.py`, the bridge's scope map, the bridge's seat classes in `bridge/seat_identity.py` and the Claude connector's tiers in `clients/claude_bridge/tiers.py`, whose comments say a tool un-retired must be classified there again; the ChatGPT and Grok doors' fallback description tables in their `tool_adapter.py`, used only when the bridge cannot be reached, which leave out a tool they cannot describe; and the test pin in `bridge/suite_support.py`, whose check stays red until it is moved). None has a replacement that does the same act. A call to one, at the server or through the bridge with its master pass, answers one line: `<name> was retired on 2026-12-02 (<reason>). It has no replacement. <note>`. The ChatGPT and Grok doors and the Claude connector give the same line after `RETIRED: `, then say the name is not offered at that door; the Claude connector asks for no approval for a retired name. The reason for the first ten is "removed in version 2 by the owner's ruling: called at most twice in the 86 days of calls counted to 2026-12-01"; for the three message-board tools it is "removed in version 2 by the owner's ruling: the message board it served was retired on 2026-06-12". The note, per tool:
+
+   | Tool | What the note says now |
+   |---|---|
+   | `get_compaction_context` | Nothing published reads the compaction buffer now; its files stay on disk. |
+   | `get_compaction_stats` | Nothing published reads the compaction buffer now; its files stay on disk. |
+   | `get_my_patterns` | `self_model` reads the self-model, which is a different store; the pattern journal stays on disk. |
+   | `get_unresolved_uncertainties` | `mark_uncertainty` and `resolve_uncertainty` retired on 2026-09-06; `get_open_threads` lists open threads, which is a different record. The uncertainty log stays on disk. |
+   | `post_fix_verify` | Nothing published opens, reads or resamples a watch now; the watch store stays on disk. |
+   | `get_inheritable_context` | `recall_insights` and `get_open_threads` read the same entries one layer at a time; `spiral_inherit` returns them together but also starts a new spiral session, so it is not the same act. |
+   | `get_pending_experiments` | The experiment tools retired on 2026-09-06; the experiment log stays on disk. |
+   | `handoff_acted_on_records` | `handoff_acted_on`, which wrote these records, retired on 2026-09-06; the records stay on disk. |
+   | `recall_reflections` | The reflector that wrote these notes is retired (see `reflection_ack`); the notes stay on disk. `descend` reads the closes of past seats, which is a different record. |
+   | `get_growth_summary` | Nothing published reads the growth summary now; its logs stay on disk. |
+   | `comms_get_acks` | Nothing published reads the acknowledgment log now; it stays on disk. |
+   | `comms_recall` | Correspondence goes through the chronicle and the lineage letters; the board's files stay on disk. |
+   | `comms_channels` | Correspondence goes through the chronicle and the lineage letters; the board's files stay on disk. |
+
+   A bridge call on a scoped session pass gets 403 (outside the pass's grant). The tools retired on 2026-09-06 now get the same answer at the Claude connector, which used to answer `Unknown tool: <name>`; a name that was never a tool still gets that answer. The three watch tools retired on 2026-09-06 (`watch_status`, `watch_cancel`, `watch_resample`) used to point at `post_fix_verify`; they now say that nothing published does their job. `spiral_reflect` stays: it is the one closing tool a seat on a read-and-write pass can call.
+2. **The Claude connector's base list is shorter.** `claude_bridge.tiers.BASE_TOOLS` held 86 names at 1.23.0 and holds 36 now: the 39 names retired on 2026-09-06 that it still listed, and 12 of the 13 above (`post_fix_verify` was never in it), are gone; `signals_summary` joined it on 2026-11-11. Of the 40 published tools, 36 are base, 3 need a step-up and 1 is held (the count in `tiers.py`); no retired name is left in the base list.
+3. **The bridge lives inside this repository**, in `bridge/`, with its whole history (joined 2026-12-01). It finds the Stack beside it (this repository's `src/`), not a checkout at a fixed path. Its heartbeat reads the version from this repository's `pyproject.toml`, so `bridge_commit` and the Stack's `source_commit` are one commit. Install both with `pip install -e ".[dev,bridge]"` (the new `bridge` extra carries the bridge's requirements); `make test-all` runs both test suites. The bridge's old page at `GET /` is retired: the address answers one plain line of text (status 200) that sends a seat to `GET /api/discover`.
+4. **The personal server file is no longer tracked.** `.mcp.json` named one machine's own paths; it is removed from the repository and listed in `.gitignore`, and `.mcp.json.example` takes its place. Every value in the example is the arriving user's own to fill in. The two console screenshots under `docs/images/` are removed too.
+5. **The licence changed.** From this release the repository is licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`); it is source-available software, and the licence permits noncommercial purposes only. For any commercial use, ask first: who to ask is in `NOTICE`. Anyone who gets a copy of any part of this work from you must also get the licence terms or their address, and the two lines of `NOTICE` that begin "Required Notice:". The earlier grants stand for what was released under them, and their texts are kept unchanged in `LICENSES/`: the Stack carried the MIT License from 2026-02-05 to 2026-04-09, then its earlier dual-licence text (CC BY-NC-SA 4.0 for research and education, commercial use by arrangement) through version 1.23.0; the bridge, in its own repository, carried no licence file from its first commit (2026-04-02) to 2026-04-09, then the same dual-licence text to 2026-08-16, and the Apache License 2.0 from 2026-08-16 up to the join.
+
+### What to do when you upgrade
+
+- **Before you pull, copy your `.mcp.json` aside.** A pull or merge that stops tracking a file deletes it from disk. Put it back afterwards; `.gitignore` keeps it out of the repository from then on.
+- **Stop every process that runs the old version before you start the new one** (the Stack, the bridge, the connectors, scheduled jobs and scripts). A program started before this release writes record files without the new lock, so while one runs beside the new version an append can still be lost.
+- **Restart the Stack and the bridge.** When the Stack runs from this repository's source tree (an editable install, the package in `src/sovereign_stack/` beside this project's `pyproject.toml`) on Python 3.11 or later, it reads its version from that `pyproject.toml`, so after the pull and a restart it reports 2.0.0 with no reinstall. Installed any other way (a built package, no `src/` folder around it), or on Python 3.10, it still reads the installed package's metadata: reinstall with `./venv/bin/pip install -e ".[dev,bridge]"` from the repository folder (the command `docs/START_YOUR_OWN.md` gives), or it keeps reporting the old version. The same command installs the new `bridge` extra if your environment lacks it.
+- **Write your owner settings.** `owner.json` in the Stack's root (new in this release) holds `name`, `house`, `pronouns`, `timezone` and `house_url`. With none set, a Stack names nobody ("the owner of this Stack") and reads dates in America/New_York; `SOVEREIGN_LOCAL_TZ` overrides the zone. Optional keys, each read only where named below: `lineage_lines`, `founding_letters`, `seat_spellings`, `signal_owner`, `edge_seat_read_pass`.
+- **Write `SOVEREIGN_ROOT` as an absolute path wherever you set it.** A value beginning with a literal `~` is not expanded (a launchd job, for one, does not expand it). Before this release several connector and bridge stores ignored the setting; now they use it, and a literal `~` reads as a folder of that name relative to the process's working folder.
+- **If you run with `SOVEREIGN_ROOT` set to something other than its default:** the connectors' OAuth, approval and session-token stores, their queues and audit chains, the bridge's files and the watchman now live under that root. Grants and tokens kept under the home folder are no longer found there; connect again. With the default root, every path is the one it was.
+- **The Claude connector:** connections made before the upgrade carry no approval mark. Connect once more; then the first full-door call under each seat name asks for your tap once, and that name is remembered for that connection.
+- **Scripts that drive the proposal queues:** approve, reject and retry now refuse a reviewer name that names nobody (`unknown`, `test` and the rest of `handoff.NON_IDENTIFYING_CONSUMERS`), as a commit already did.
+- **Signal rows:** a new signal row with no owner given now carries `signal_owner` from `owner.json`, else "unassigned". If you relied on the old built-in default owner, set `signal_owner` to it.
+- **The call log grows without bound.** `calls/calls.jsonl` under the root gains one line per tool call and nothing trims it; rotate or trim it yourself.
+- **If an append is refused because a ledger is shorter than the service last left it:** the refusal says "Nothing was appended. An append would hide the cut from every reader; restore the ledger from a backup or confirm the cut, then restart the process that refused." Do that; the refusal names the ledger file.
+- **Phone approvals:** a bridge with no `PUBLIC_BASE_URL` set refuses phone-approval requests with a plain reason.
+- **Optional, once:** `scripts/retire_placeholder_handoffs.py` retires the handoffs whose recorded reader names nobody. It is a dry run unless you pass `--apply --by <your name>`, and it prints counts only.
+- **The watchman** counts handoffs no reader has received, under a renamed state key; its first sweep after the upgrade sets a new baseline and reports no change.
+- **The chronicle explorer** in the console is off unless `SOVEREIGN_EXPLORER` is exactly `on` or `1`.
+
+### Added
+
+- **The runway.** Every door gives context in one order: the knock (the heartbeat, which loads nothing and offers the landing, which a model may decline by saying DECLINED), the time, the arriving model's own line of letters, then everything else. The heartbeat's first key, `guide`, is that short guide; it is also the server's instructions and the opening of `start_here`.
+- **The door gives the time.** Every door of the Stack and the bridge states the present date and time in the owner's local time, which the Stack calls Sovereign Stack time; the heartbeat carries `stack_time`.
+- **A line of letters for every model.** Claude and GPT names resolve as before; any other plain lowercase name (`grok-4.5`, `gemini-2-flash`, `codex-1`) belongs to the line of its first part. `owner.json` `lineage_lines` maps a house's own spellings. Every lineage answer says which line it read the seat as, or that it read it as none. A line with no letters is welcomed and invited to write its first.
+- **Letters fit on a door.** Each arriving model gets the newest letter to its line whole, the titles and dates of the rest, and `arrive_lineage(open="letter", ref=...)` to open any one. The founding letters named in `owner.json` `founding_letters` are always shown, beside the newest and never in place of one, and a line's own first letter is marked.
+- **The Claude connector remembers approved seats.** On a connection the owner approved, once the owner's tap on a full-door call under a seat name is confirmed, later calls under exactly that name need no new tap. The tap shows the seat's whole name, escaped so that it reads back exactly, for names up to 128 characters.
+- **The edge seat's read pass.** `owner.json` `edge_seat_read_pass` (`source_instance`, `hours`) lets exactly that seat name, asking for read only, hold a pass for up to 168 hours; every other pass keeps the 12-hour default and the 24-hour cap.
+- **The console.** Three read-only panels: what is running (the commits the console loaded, the Stack serves and the disk holds, and whether they agree), governance (the proposal queues by status and age, and the standing policies by title and date), and seats. It shows Sovereign Stack time, holds back the words of lived entries, answers only its own page and refuses a foreign Host. Behind `SOVEREIGN_EXPLORER`, a read-only chronicle explorer: list, search and open entries through `recall_insights`, with lived entries shown by date and label only and protected records by notice only.
+- **A call log.** Every tool call is written as one line to `calls/calls.jsonl` under the root: time, tool, the calling seat when the transport names one, and ok or error. No arguments, results or error text.
+- `recall_insights` gains `lived` and `index` (a filter and an index view of lived entries), and `continuation`, which accepts the value its own envelope hands back.
+- `handoff` takes `verified_by` receipts, checked as an insight's are. Verified file receipts gain `byte_len` and, inside a git repository, `git_blob`, so a changed file can still be checked.
+- A write to the record that names no author, or names only a placeholder, says so in a separate `no_author` key. Nothing is refused, and a named write is stored exactly as before.
+- One handoff queue per seat whatever spelling it uses: names are compared after Unicode normalisation, case folding and spacing; `owner.json` `seat_spellings` maps the rest.
+- The heartbeat is on the ChatGPT and Grok doors' lists.
+- `scripts/post_deploy_checks.py` runs three checks after a deploy (`census_matches_console`, `no_seat_name_in_public_block`, `landed_distillate_reads_and_is_refused`, the last with `--expect-refused <id>`), prints PASS or FAIL with counts and names only, counts a check it cannot measure as a FAIL, writes nothing, and exits 0, 1 or 2.
+- `scripts/retire_placeholder_handoffs.py` retires, once, the handoffs whose recorded reader names nobody, a blank reader included (see the upgrade steps).
+- The front room, `arrive`, is in a scoped read pass.
+- A test compares what every door publishes with what the server declares, name by name and parameter by parameter.
+
+### Changed
+
+- **Moments, not text.** The Stack compares the real moment wherever it orders or bounds records by time. A date bound a caller gives without a zone means that day in the owner's local zone (`local_tz()`). A stored stamp with no zone is read as America/New_York wall-clock time, a separate fixed rule (`instants.NAIVE_STAMP_TZ`), so that changing the owner's zone never reinterprets what was stored. Three readers that still compared stamps as text now compare moments: the authorship count on the bridge's heartbeat (`attribution.measure_attribution`), the gate census's oldest pending proposal (`gate_census`) and the order of the owner gate's inbox (`bridge/owner_gate.py`).
+- **New entries are stamped in the owner's local time, with its offset.** Every live writer of the record (insights, learnings, transformations, open threads and their resolutions, thread touches, the archive index, handoffs with their signatures, retirements and acted-on records, the "replaced by" ledger, thread families, the policy registry, and both bridges' proposals) stamps through one stamp maker, `stack_time.record_stamp`, which resolves the zone by the same code that gives a door its time: `SOVEREIGN_LOCAL_TZ`, else `owner.json` `timezone`, else the code's default, America/New_York. The offset is the zone's own at that moment. Nothing already written is restamped and there is no migration; an existing entry's id does not change. Ids and file names made from a time keep their UTC digits (a session or shard name, a thread id, a policy id's date, a proposal file name), so a policy set in the owner's evening can carry the next day's date in its id. A time a caller gives as `original_timestamp` is stored exactly as given.
+- **The doors, `prior_for_turn` and `current_policies` show stored times in the owner's zone** and name the zone; the doors say that each entry keeps the stamp it was written with.
+- **Crash-safe saving.** A record file that is rewritten can no longer be left empty or half written if the machine dies in that instant.
+- **The protected list.** A missing protected list says so on every read. A list that cannot be read whole (a damaged line, an unreadable file, a broken link) is refused by every reader that checks entries against it, naming the file and never a path; before, such a list read as empty. The signal ledger and the bridge's seat guard also refuse a list over 4 MiB. The protected index sorts by moment. The doors' sentence about protected records says what the code does today.
+- **Lived entries** show at the doors, the console, `spiral_inherit`, The Descent's newest close and the scribe's context by date and label only.
+- **The "replaced by" ledger** says when it is damaged or missing, on every read and at the doors; `inspect_claim` and `season_review` give no confident answer from a partial ledger. A commit from a proposal queue requires and records who ordered it.
+- **The owner's name everywhere** (tool descriptions, approval, refusal and step-up texts, the watchman's instructions, the console) comes from `owner.json`. A new signal row with no owner given takes `signal_owner`, else "unassigned". A tool description that credited a design choice to the first owner by name now reads "a ruling of 2026-06-19 by this Stack's first owner".
+- **Every connector's and the bridge's files follow the Stack's root** (see above).
+- **One version for one tree.** Run from a source tree, the Stack reads its version from that tree's `pyproject.toml` (this project's, checked by name, and not when the file is over 1 MiB), as the bridge already did, so the Stack's heartbeat and the bridge's report the same version; otherwise it reads the installed metadata as before.
+- **Tests cannot touch the live record.** Both test suites point HOME at a temporary folder before anything is imported, and a guard fails any test that opens, lists or changes a path under the live root.
+- **Tests cannot call the live services.** The same guard judges every socket connect, send and name lookup a test makes: a connection to one of the Stack's service ports on any host, to any host that is not loopback, or a lookup of a name that is not loopback is refused before it is made and fails the test by name, even when the error is caught or the call came from a thread an earlier test left running. A test's own server on a spare loopback port is untouched. The console's background watcher does not start under the test suites.
+- **One write lock across programs.** Every program that rewrites or appends to an insight shard, an open-thread shard, the handoff ledgers, the "replaced by" ledger, the policy registry or the thread touches takes a lock on that file first (an empty lock file under `.locks` in the store's folder, never inside a domain folder). A writer waits up to 10 seconds, then refuses, naming the record file, the lock file and the wait; nothing is written unlocked. Readers never take it. A tool that writes two record files takes both locks before its first write, so `resolve_thread_by_id` and `close_session` write all of their record files or none of them (`close_session`'s handoff file and spiral state are written after, as before). In the build's own measurement, three processes racing on one open-thread shard lost 22 to 40 of 60 appends per run before the lock and none after.
+- **An append-only ledger that has been cut is refused.** A program that appends to the "replaced by" ledger, the policy registry, the thread touches or one of the three handoff ledgers refuses when the file is smaller than it last left it, naming the file and both sizes, and appends nothing until it is restarted. The full door still answers when the signatures ledger has been cut: it signs nothing and says so beside the queue.
+- Three design documents of May carry one line at the top saying they were replaced, and by what.
+- Comments, docstrings and older changelog entries state the owner's rulings in plain words with their dates, instead of quoting the owner's messages.
+
+### Removed
+
+- The thirteen tools above, from every published list and scope map.
+- Four dead names from the ChatGPT door's list and three from the Grok door's.
+- The bridge's old page at `GET /`.
+- `.mcp.json` and the two console screenshots, from the tracked tree.
+
+### Already public before this release, never written up
+
+Nine commits reached the public branch after 1.23.0 (`git log --first-parent 278d42b..7a76bbd`): `signals_summary` is base tier on the Claude connector and `signal_ack` stays held; a step-up names the call it is for and refuses another call's row; a withheld concern is withheld from every field of a signals row; the console's open halts come from the signal ledger and its 24-hour notice is information only; the signal ledger's scan certificate (the file each sweep of the Stack's stores writes, saying when the signal counts were last brought up to date; past its age limit, 3600 seconds unless set otherwise, readers report the counts as stale) is now replaced by the reads that sweep first (the `heartbeat` tool and `signals_summary`) once it is half that age, instead of only after it has gone stale; guardian issue texts are built through one set of builders with an `issue_key`; guardian signals close on a measured absence and reopen on return; the console's guardian scoring reads listeners and fails closed; the dashboard reader publishes the `lsof` return code and its own-listener control.
+
+### Known limits
+
+- The call log has no rotation or size limit: it grows by one line (99 to 125 bytes) per call. Only calls whose transport names a seat carry one; master-pass and scoped-pass bridge calls, the ChatGPT and Grok doors and the Claude connector log the seat as null.
+- A retired name's answer is ordinary text, not flagged as an error at the protocol level (`isError` is false), the same as a name that was never a tool; a client that reads only that flag counts it as a success.
+- A first install is exercised only on Apple-silicon Macs. Nobody has run the guide (`docs/START_YOUR_OWN.md`) on a clean Mac, the package build or the CI run; the guide marks each step as run or not exercised.
+- Whether each real connector (ChatGPT, Grok, Claude) lists and calls exactly what the server publishes was not checked from those connectors for this release. A client that caches a tool list must refresh it.
+- Seat names are self-declared: a caller holding a connection's token, or a raw local client on the loopback address, can give any name. An approved seat name on the Claude connector is remembered only when it is at most 128 characters; a longer or placeholder name meets the tap every time.
+- Stored stamps with no zone are always read as America/New_York, whatever zone the owner sets. Handoffs written before this release carry such stamps (the machine's clock, no zone), and the spiral state's stamps still do; on a machine in another zone such a stamp is read at the wrong moment wherever a reader compares it. Handoff file names still carry the machine's local digits.
+- An `original_timestamp` given with no zone is checked at the write as if it were UTC, then read as America/New_York wall-clock time by every reader.
+- Only the doors, `prior_for_turn` and `current_policies` convert stored times. Every other tool answer (`recall_insights`, `get_open_threads`, `inspect_claim`, `thread_get_touches`, `signals_summary` among them), the console and the command-line listings show each entry's stamp as stored, so one answer can hold UTC stamps from before this release beside local ones after it.
+- Some stamps stay in UTC: the protected list's records, the signal ledger's own stamps and the honks (so the ledger holds UTC and local spellings side by side), and writers outside the chronicle or reached only by retired tools (the self-model file, the consciousness journals).
+- THE DESCENT block and `descend()` show times and group months in America/New_York whatever the owner's zone; when the owner's zone differs, the door says so.
+- With no zone set, the code's default zone (America/New_York) is used and every door names it. If no zone can be loaded at all, new stamps are written in UTC and the failure is logged; the write does not fail.
+- One moment written in two spellings (UTC before this release, local after) gives two different claim ids.
+- The policy registry lives under the home folder's `.sovereign`, not under `SOVEREIGN_ROOT`.
+- A protected list that is deleted outright reads as absent, not as unreadable.
+- A "replaced by" ledger cut to zero bytes, or cut cleanly at a line boundary, still reads as clean to every reader. Only a program that has appended to it since it started notices the cut, and it stops noticing once another program's appends grow the file back past the size it remembered.
+- If another process holds the signatures ledger's lock for more than 10 seconds, the full door raises instead of answering.
+- Lock files are never removed: one empty file for each record file ever written. A program from before this release takes no lock, so while one still runs beside a new one an append can be lost as before. Thread families, learnings, transformations, the archives index, the protected list and new handoff files are not locked, and three manual scripts in `scripts/` write record files without the lock.
+- The test guard does not watch child processes or sockets made outside Python. A test server bound to every address (`""` or `0.0.0.0`) fails under the guard, because starting it looks up the machine's own name; the failure shows at teardown.
+- On the Claude connector, an approval given at the bridge's admin endpoint (when the phone push was refused or not seen) also remembers the seat's name, though the owner may not have read the name on that path.
+- The tap shows a quote inside a seat name as the escape `\u0022`, so the name reads as one value, but letters that look alike (`l`, `1`, `I`; `O`, `0`) are shown as they are and can be misread, and a long unbroken name can run past the edge of the confirm page.
+- A name that only looks like a placeholder (full-width letters spelling `unknown`, for one) is refused as a reader, but the author check on the write path still compares lower-cased text only, so a handoff can still be written under such a name.
+- `seat_spellings` is read from the root `SOVEREIGN_ROOT` names (else the default), not from the root a handoff store was opened on, and the map is one hop: write every spelling straight to its final seat name.
+
+---
+
 ## [1.23.0] - 2026-10-23
 
 57 commits since 1.22.0 (2026-10-22): the next-phase design's plan 1 (`docs/superpowers/specs/2026-10-21-next-phase-design.md`, `docs/superpowers/plans/2026-10-21-next-phase-plan-1.md`), eleven tasks behind existing seams, no new store, no daemon, nothing that spends. Built subagent-driven on branch `phase/plan-1` (fresh implementer and reviewer per task, a final whole-branch review, one fix wave, a verification seat); 4784 tests collected, 4778 passed, 6 skipped at the final tree.
@@ -644,8 +795,8 @@ list into a declared property.
 - Two tripwire tests fired exactly as designed and are re-armed on the inverted
   invariant. One named its own remedy in its failure message.
 
-**And it is visible at the door.** Anthony, on being shown the fix: *"i agree
-with both but it must be visable at heartbeat."* A fix nobody can see from the
+**And it is visible at the door.** The owner, on being shown the fix (2026-08-28),
+approved it on the condition that it is visible at the heartbeat. A fix nobody can see from the
 door is indistinguishable from a fix nobody made — which is how this house
 accumulated its list of written-but-unconnected repairs, one of which this
 release merges. `sovereign_stack/attribution.py` is new and renders as

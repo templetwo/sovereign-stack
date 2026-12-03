@@ -2,6 +2,10 @@
 
 Organized documentation for Sovereign Stack.
 
+**Starting your own Stack?** Read [START_YOUR_OWN.md](START_YOUR_OWN.md) (written
+to a Claude Code agent). The earlier README, with the deep reference material,
+is [REFERENCE.md](REFERENCE.md).
+
 ## 📚 Guides
 
 Essential setup and usage guides:

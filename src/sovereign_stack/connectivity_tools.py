@@ -22,6 +22,7 @@ from pathlib import Path
 from mcp.types import TextContent, Tool
 
 from . import connectivity
+from .atomic_io import replace_file_atomically
 
 # ── Tool registrations ──────────────────────────────────────────────────────
 
@@ -208,7 +209,7 @@ def stack_write_check(
         # Strip the marker line we just added.
         kept = [ln for ln in readback.splitlines() if ln.strip() != line]
         if kept:
-            marker_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            replace_file_atomically(marker_path, "\n".join(kept) + "\n", encoding="utf-8")
         else:
             marker_path.unlink()
 

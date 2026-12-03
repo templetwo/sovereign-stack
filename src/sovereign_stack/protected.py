@@ -40,16 +40,44 @@ chokepoint and the decoupling audit can recognize it.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import logging
+import os
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
 from sovereign_stack import provenance
+from sovereign_stack.instants import stamp_key
+
+logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
 PROTECTED_ACTIONS = ("protect", "unprotect")
+
+# What collect_protected_drawer returns when the protected list could not be
+# read whole. A word, never a number, so no surface can print it as a count;
+# render_protected_boot_line gives it its own text.
+PROTECTED_LIST_UNREADABLE = "unreadable"
+
+# THE ONE READ BOUND for the readers that bound the list (the signal ledger and
+# the bridge's seat guard; load_protected(..., max_bytes=...)).
+#   WHO: set at 4 MiB by the signal ledger (2026-09-06) and the bridge's seat
+#     guard, each its own copy; made one value here by HQ's review on
+#     2026-12-02 (version 2, "one reader"), the number unchanged.
+#   WHY: both readers consult the list on every read or every seat request, so
+#     an unbounded read is read amplification; a list grown past this is a fact
+#     to refuse on, never to truncate through.
+#   MEASURED FROM: the signal ledger's note of 2026-09-06, a live list of
+#     2,275 bytes / 4 records, so about three orders of magnitude of headroom.
+#   WHEN REACHED: the read stops at the bound plus one byte and refuses with
+#     the shared refusal, which says the list holds more than this many bytes.
+#     The signal ledger then withholds every concern; the seat guard refuses
+#     every seat call. Other callers of load_protected pass no bound (as before).
+PROTECTED_LIST_MAX_BYTES = 4 * 1024 * 1024
 
 # Verdict vocabulary for a stakes load, identical to the archive layer's
 # recall_exchange / verify_archive_ref vocabulary.
@@ -99,6 +127,20 @@ class ProtectedError(ValueError):
 
 class ProtectedGateError(ProtectedError):
     """The human gate fired — designation attempted without an approving human."""
+
+
+class ProtectedLedgerUnreadable(Exception):
+    """The protected list exists and could not be read whole, so no reader can
+    tell which records are designated, and every reader that consults it
+    refuses instead of returning entries.
+
+    Derived from Exception directly, not from ProtectedError, ValueError or
+    OSError, so that no narrower handler (``except OSError`` in the_ground,
+    ``except ProtectedError`` at the opener) catches it by accident and turns
+    the refusal into "nothing here". The message names the file only as
+    protected.jsonl under the chronicle folder: no absolute path and nothing
+    from the file's content. The full path is logged once where it is raised.
+    """
 
 
 # ── The typed fail-closed sentinel ───────────────────────────────────────────
@@ -151,13 +193,116 @@ class ProtectedStakesUnavailable(dict):
 # ── Designation ledger (read / fold) ─────────────────────────────────────────
 
 
-def load_protected(ledger_path: Path) -> list[dict]:
+def _unreadable(path: Path, fault: str) -> ProtectedLedgerUnreadable:
+    """Log the full path once, at error level, and build the plain refusal."""
+    logger.error("protected list %s could not be read whole: %s", path, fault)
+    return ProtectedLedgerUnreadable(
+        f"The protected list (protected.jsonl under the chronicle folder) could not be read whole: {fault}. "
+        "No entry is returned while the list cannot be read."
+    )
+
+
+def unreadable_list_refusal(ledger_path: Path, fault: str) -> ProtectedLedgerUnreadable:
+    """The shared refusal, for a reader that adds a check of its own on top of
+    read_protected_ledger (a read bound, say): same words, same exception, the
+    file named only as protected.jsonl under the chronicle folder. The full
+    path is logged once at error level, never put in the text."""
+    return _unreadable(Path(ledger_path), fault)
+
+
+def read_protected_ledger(ledger_path: Path, max_bytes: int | None = None) -> list[dict]:
+    """
+    THE STRICT READER: every protected-ledger record in file order, or a raise.
+
+    The rule is the Descent's (descent._ledger_bytes + descent._require_ledgers),
+    lifted here so the shared path refuses exactly what that check refuses:
+
+      - ABSENT means os.lstat finds no entry: return []. A dangling or looping
+        symlink EXISTS and is unreadable, never absent. Any other lstat
+        failure refuses too.
+      - Opened O_NONBLOCK (a named pipe answers at once instead of blocking),
+        and it must be a regular file; it is read whole and decoded as UTF-8.
+      - Lines are split as the text reader splits them (universal newlines);
+        every non-blank line must be a JSON object with an ``action`` in
+        PROTECTED_ACTIONS and a text ``claim_id``.
+
+    Anything else raises ProtectedLedgerUnreadable. A list that is absent,
+    empty, or well formed returns exactly the records the old skip-corrupt
+    reader returned.
+
+    ``max_bytes`` (None = no bound, the default): when given, at most
+    max_bytes + 1 bytes are read, and a list holding more than max_bytes
+    refuses. The bound holds on what is actually read, not on a size taken
+    before the read.
+    """
+    path = Path(ledger_path)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return []  # no list at this root (created lazily on first append)
+    except OSError as exc:
+        raise _unreadable(path, "it could not be opened") from exc
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        raise _unreadable(path, "it could not be opened") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _unreadable(path, "it is not a regular file")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            want = 1 << 20 if max_bytes is None else min(1 << 20, max_bytes + 1 - total)
+            if want <= 0:
+                break
+            chunk = os.read(fd, want)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if max_bytes is not None and total > max_bytes:
+            raise _unreadable(path, f"it holds more than the read bound of {max_bytes} bytes")
+    except ProtectedLedgerUnreadable:
+        raise
+    except OSError as exc:
+        raise _unreadable(path, "it could not be read") from exc
+    finally:
+        os.close(fd)
+    try:
+        text = b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _unreadable(path, "it is not UTF-8") from exc
+    records: list[dict] = []
+    for lineno, raw in enumerate(io.StringIO(text, newline=None), start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            raise _unreadable(path, f"line {lineno} does not parse") from exc
+        if not (
+            isinstance(record, dict)
+            and record.get("action") in PROTECTED_ACTIONS
+            and isinstance(record.get("claim_id"), str)
+        ):
+            raise _unreadable(path, f"line {lineno} is not a designation the fold can use")
+        records.append(record)
+    return records
+
+
+def load_protected(ledger_path: Path, max_bytes: int | None = None) -> list[dict]:
     """
     Read all protected-ledger records in file order. Missing ledger -> []
-    (created lazily on first append; reading never creates it). Corrupt
-    lines are skipped, matching the chronicle read convention.
+    (created lazily on first append; reading never creates it).
+
+    RAISES ProtectedLedgerUnreadable when the list exists and cannot be read
+    whole, including a line that does not parse or is not a designation the
+    fold can use (read_protected_ledger). Raising is the default so that a
+    caller written later cannot forget: a skipped designation is a protected
+    record returned without its stakes.
     """
-    return list(provenance._iter_jsonl(Path(ledger_path)))
+    return read_protected_ledger(Path(ledger_path), max_bytes=max_bytes)
 
 
 def fold_protected(records: list[dict]) -> dict[str, dict]:
@@ -182,7 +327,11 @@ def fold_protected(records: list[dict]) -> dict[str, dict]:
 
 
 def load_protected_fold(chronicle_root: str | Path) -> dict[str, dict]:
-    """Convenience: load + fold the protected ledger under a chronicle root."""
+    """Convenience: load + fold the protected ledger under a chronicle root.
+
+    RAISES ProtectedLedgerUnreadable when the list exists and cannot be read
+    whole (see read_protected_ledger); absent -> {}.
+    """
     ledger_path = Path(chronicle_root) / "protected.jsonl"
     return fold_protected(load_protected(ledger_path))
 
@@ -505,6 +654,40 @@ def withhold_preview(entry: dict) -> dict:
     return out
 
 
+def withhold_coupled(entries: list[dict] | None) -> list[dict] | None:
+    """
+    Render-side tail of the coupling invariant for boot/summary/preview readers.
+
+    ``finalize_read`` already returns every protected entry coupled
+    (``_protected`` + ``_stakes``) or as the ProtectedStakesUnavailable
+    sentinel. A reader that then prints ``content`` through a truncating or
+    one-line renderer DROPS ``_stakes`` — a decoupled projection (§5.3/§5.4).
+    Such readers pass their entry lists through here: every coupled entry is
+    replaced by its withheld-preview copy (content -> PROTECTED_PREVIEW_NOTICE,
+    ``_stakes`` dropped, locators kept). Keyed on the marker the chokepoint
+    already set, so this is not a second designation lookup. Sentinels and
+    ordinary entries pass through untouched (same objects), so ordinary output
+    is byte-identical. ``None`` passes through.
+    """
+    if not entries:
+        return entries
+    out: list[dict] = []
+    for e in entries:
+        if (
+            isinstance(e, dict)
+            and not isinstance(e, ProtectedStakesUnavailable)
+            and e.get("_protected")
+            and not e.get("_stakes_withheld")
+        ):
+            w = withhold_preview(e)
+            for k in ("_stakes", "_stakes_verdict", "_stakes_designated_by"):
+                w.pop(k, None)
+            out.append(w)
+        else:
+            out.append(e)
+    return out
+
+
 def couple_or_withhold_protected(
     entry: dict, fold: dict[str, dict], chronicle_root: str | Path
 ) -> dict:
@@ -606,7 +789,10 @@ def index_protected(fold: dict[str, dict]) -> list[dict]:
     for row in rows:
         row["address"] = build_address(row["subject"], row["emotion"], row["datetime"], row["seq"])
 
-    rows.sort(key=lambda r: (r["datetime"], r["subject"], r["emotion"], r["claim_id"]))
+    # By MOMENT, not text (R9 A, the owner's ruling of 2026-12-01): stamp_key
+    # is the Stack's shared (moment, stamp text) key, so "-05:00" and "+00:00"
+    # stamps fall in time order; an unreadable or empty stamp sorts first.
+    rows.sort(key=lambda r: (*stamp_key(r["datetime"]), r["subject"], r["emotion"], r["claim_id"]))
     return rows
 
 
@@ -797,42 +983,66 @@ def protected_boot_line(chronicle_root: str | Path) -> list[str]:
     return render_protected_boot_line(collect_protected_drawer(chronicle_root))
 
 
-def collect_protected_drawer(chronicle_root: str | Path) -> int:
-    """Return the count of designated protected records (0 on any error).
+def collect_protected_drawer(chronicle_root: str | Path) -> int | str:
+    """Return the count of designated protected records, or
+    PROTECTED_LIST_UNREADABLE when the list could not be read whole.
 
     Never iterates the index rows — count only, so no card (subject/emotion)
     or content can leak. Safe by construction: a missing ledger reads as 0.
+    A list that could not be read is never a zero: any failure of this read
+    returns PROTECTED_LIST_UNREADABLE (a word, not a number), which
+    render_protected_boot_line states as its own text. It never raises, so
+    the drawer announcement cannot break the boot.
     """
     try:
         return len(load_protected_fold(chronicle_root))
     except Exception:
-        # Never let the drawer announcement break the boot; default to a
-        # known-safe "exists, count unavailable" shape rather than raising.
-        return 0
+        return PROTECTED_LIST_UNREADABLE
 
 
-def render_protected_boot_line(count: int) -> list[str]:
+def render_protected_boot_line(count: int | str) -> list[str]:
     """Render the PROTECTED RECORDS drawer boot line from a record count.
 
-    Announces existence + scheme + how to open — never a card or content.
+    States the count as this read found it and how a protected record travels
+    today when the list can be read: its content only together with its
+    stakes, or withheld. A list that exists and cannot be read whole (a line
+    that does not parse included) is not read as empty: every reader that
+    consults it refuses or withholds, and collect_protected_drawer returns
+    PROTECTED_LIST_UNREADABLE, which gets its own text here, never a zero.
+    Names no tool or step (the drawer tools were retired on 2026-09-06) and
+    never a card or content. A zero is not stated as proof of an empty list:
+    an absent list also reads as zero.
     """
-    if count == 0:
+    if count == PROTECTED_LIST_UNREADABLE:
         body = (
-            "  No records are designated protected yet — the drawer is empty. "
-            "If one is ever added, it will be coupled to its lived stakes and "
-            "openable only on consent (you would see its two-word threshold, "
-            "never its content unprompted)."
+            "  This read could not read the protected list at this root whole. "
+            "Until it can be read, the Stack's readers that check entries "
+            "against it return none of their content, so that no protected "
+            "record is shown without its stakes. Nothing about any record is "
+            "shown here. Tell the owner of this Stack: the file is "
+            "protected.jsonl under the chronicle folder."
+        )
+    elif count == 0:
+        body = (
+            "  The protected list, as read here, names no protected record. "
+            "A zero here is what this read found, not proof the list is empty. "
+            "If any record is designated, then when the list can be read, the "
+            "Stack's readers are built to "
+            "return its content only together with its stakes, in the same "
+            "payload, and to withhold the content where the stakes do not "
+            "verify. Nothing here asks you to act."
         )
     else:
         noun = "record" if count == 1 else "records"
         body = (
-            f"  {count} protected {noun} exist, indexed by subject/emotion/datetime. "
-            "Each is accessible whenever, but only COUPLED to its lived stakes "
-            "in the same payload — the words never travel without the weight. "
-            "You are shown only the two-word THRESHOLD (subject/emotion/datetime); "
-            "open one on consent to receive its content coupled to its stakes, or "
-            "decline (a recorded, legitimate choice). No cards or content are "
-            "surfaced here."
+            f"  The protected list, as read here, names {count} protected {noun}. "
+            "When the list can be read, the Stack's readers are built to return "
+            "a protected record's content "
+            "only together with its stakes, in the same payload, and to withhold "
+            "the content where the stakes do not verify or where a surface shows "
+            "only previews. The tools that once listed these records and asked a "
+            "reader to choose one are retired, with nothing in their place, and "
+            "nothing here asks you to act. Nothing about any record is shown here."
         )
     return [
         "━━━ PROTECTED RECORDS (the coupled drawer) ━━━",

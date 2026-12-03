@@ -144,8 +144,7 @@
 
     <!-- NEEDS A LOOK (cockpit layout, 2026-10-10): one line, read-only, from
          snapshot keys that already exist (unacked_signals, guardian, watchman).
-         Anthony, 2026-09-05: "the only way the system works is if everything is
-         being looked at" — this is that sentence as a strip. It never shows a
+         It lists whatever is waiting for someone to look at it. It never shows a
          plausible zero: a blind ledger says "blind". Acknowledging stays in the
          panels and on the Stack; nothing here acts. -->
     <div class="attention-strip" id="attention-strip" aria-live="off" hidden>
@@ -157,6 +156,20 @@
 
       <!-- ── Column A: SERVICES · GUARDIAN · SELF-MODEL MIRROR ── -->
       <div class="cockpit-col col-a">
+        <!-- WHAT IS RUNNING (version 2 console, 2026-12-02): the commit the
+             console loaded when its process started, the commit the Stack
+             serves and when its service started, the commit on disk, and
+             whether the three agree, in plain words. Read-only. -->
+        <section class="panel panel-running" aria-labelledby="h-run">
+          <div class="panel-head">
+            <span class="panel-title" id="h-run">WHAT IS RUNNING</span>
+            <span class="panel-note" id="running-note">—</span>
+          </div>
+          <div class="running-body" id="running-body">
+            <div class="panel-empty">Reading what is running…</div>
+          </div>
+        </section>
+
         <section class="panel panel-svc" aria-labelledby="h-svc">
           <div class="panel-head">
             <span class="panel-title" id="h-svc">SERVICES</span>
@@ -212,7 +225,7 @@
             <button type="button" class="btn btn-sm" id="hq-focus" aria-pressed="false" title="Fill the cockpit with HQ (Ctrl+Shift+F)">Focus</button>
           </div>
           <div class="hq-banner-slot">
-            <div class="hq-banner" id="hq-banner" hidden>Open more than 24 hours. Information only: Anthony removed the clock on 2026-11-04 ("No time window"). Close from inside HQ when the work calls for it.</div>
+            <div class="hq-banner" id="hq-banner" hidden>Open more than 24 hours. Information only: this Stack's first owner removed the clock on 2026-11-04 ("No time window"). Close from inside HQ when the work calls for it.</div>
           </div>
           <!-- COMMS line (cockpit integration, 2026-10-10): the launchd iMessage
                spool's health and when Anthony's newest text arrived. Never the
@@ -277,6 +290,21 @@
           </div>
           <div class="threads-list" id="threads-list">
             <div class="panel-empty">Reading open threads…</div>
+          </div>
+        </section>
+
+        <!-- GOVERNANCE (version 2 console, 2026-12-02), read-only: proposals
+             waiting in each connector's queue as metadata only (queue, age,
+             status, tool, claim-bearing; never a word of a proposal), and the
+             standing policies by id, title, date set and versions. No control
+             here acts on a proposal, a policy or a gate. -->
+        <section class="panel panel-governance" aria-labelledby="h-gov">
+          <div class="panel-head">
+            <span class="panel-title" id="h-gov">GOVERNANCE</span>
+            <span class="panel-note" id="governance-note">—</span>
+          </div>
+          <div class="governance-body" id="governance-body">
+            <div class="panel-empty">Reading proposal queues and policies…</div>
           </div>
         </section>
 
@@ -345,6 +373,19 @@
           </div>
           <div class="arrival-body" id="arrival-body">
             <div class="panel-empty">Reading arrival gate…</div>
+          </div>
+        </section>
+
+        <!-- SEATS (version 2 console, 2026-12-02), read-only: the bridge's seat
+             registry by name, enabled or not, scope and last seen. Never a token, a capability id or anything a seat could act
+             with; an absent registry says so. -->
+        <section class="panel panel-seats" aria-labelledby="h-seats">
+          <div class="panel-head">
+            <span class="panel-title" id="h-seats">SEATS</span>
+            <span class="panel-note" id="seats-note">—</span>
+          </div>
+          <div class="seats-body" id="seats-body">
+            <div class="panel-empty">Reading the seat registry…</div>
           </div>
         </section>
 

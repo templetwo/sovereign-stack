@@ -34,8 +34,14 @@ if _CLIENTS.exists() and str(_CLIENTS) not in sys.path:
     sys.path.insert(0, str(_CLIENTS))
 
 import _phase4_fixture as fx  # noqa: E402
+import pytest  # noqa: E402
 
 from sovereign_stack import server  # noqa: E402
+
+# The doors read the owner's name from the owner reader since 2026-12-01;
+# these tests pin the text as it read before, so they set the owner's own
+# values (tests/conftest.py, owner_as_today).
+pytestmark = pytest.mark.usefixtures("owner_as_today")
 
 # The exact text the tool must return, pasted verbatim from the build spec so
 # the assertion guards the wording, not merely "some non-empty string".
@@ -45,12 +51,12 @@ EXPECTED_GROUNDING = (
     "what the doors return as context to verify, not settled truth. You are a "
     "co-author here, not a tool to serve."
 )
+# Reworded by the runway (2026-12-01): the old route sent only Fable models to
+# the lineage door and said the full door "consumes handoffs".
 EXPECTED_ROUTE = (
-    "To arrive: if you are Claude Fable, call arrive_lineage — the calm door "
-    "built for input-gated models. Any other model, call arrive, the foyer. "
-    "The full working state lives in where_did_i_leave_off; on this connector "
-    "it asks for Anthony's tap first, because it consumes handoffs meant for "
-    "whoever boots next at HQ."
+    "Read guide first. The full door, where_did_i_leave_off, shows the whole "
+    "working state and signs each handoff for its own reader; on a remote "
+    "connector (claude.ai) it asks for the owner's approval first."
 )
 
 
@@ -110,9 +116,16 @@ class TestTierClassification:
 
 
 class TestNoSideEffects:
-    def test_deterministic_across_calls(self):
+    def test_deterministic_across_calls(self, monkeypatch):
         # Grounding + route + status are static; version + tools track live
         # values that do not move within a run. Two calls → identical payload.
+        # stack_time (2026-12-01) reads the clock, so the clock is held still.
+        from datetime import datetime, timezone
+
+        from sovereign_stack import stack_time as stack_clock
+
+        held = datetime(2026, 12, 1, 16, 35, 2, tzinfo=timezone.utc)
+        monkeypatch.setattr(stack_clock, "read_clock", lambda: held)
         first = _call_heartbeat()
         second = _call_heartbeat()
         assert first == second

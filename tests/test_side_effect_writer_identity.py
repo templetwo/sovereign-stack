@@ -175,13 +175,18 @@ def test_close_session_stamps_the_seat_on_every_record_it_writes(mem, tmp_sovere
     assert handoff["source_instance"] == "hq-claude-studio"
 
 
-def test_close_session_without_a_seat_keeps_its_historical_attribution(mem):
-    """A pin, green before and after: with no seat, D2 changes nothing. The
-    insight legs keep the historical "unknown" (de-defaulting them is D1, plan
-    2), and the server's own fill does not leak in as an author."""
+def test_close_session_without_a_seat_says_no_author_was_given(mem):
+    """With no seat and no name, the insight legs store no source_instance and
+    say "no author was given" (version 2, Task 11, which was D1 of plan 2:
+    they stored the literal "unknown" until 2026-12-02). The server's own fill
+    still does not leak in as an author."""
     _dispatch("close_session", {"what_i_learned": "an unnamed close"})
     (reflection,) = _insights(mem, "reflection")
-    assert reflection["source_instance"] == "unknown"
+    assert "source_instance" not in reflection
+    assert reflection["no_author"] == "no author was given"
+    assert SPIRAL_SESSION not in json.dumps(
+        {k: v for k, v in reflection.items() if k != "session_id"}
+    )
 
 
 def test_schema_declares_source_instance_as_the_optional_fallback():

@@ -31,6 +31,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import _phase4_fixture as fx  # noqa: E402
 
+# The doors read the owner's name from the owner reader since 2026-12-01;
+# these tests pin the text as it read before, so they set the owner's own
+# values (tests/conftest.py, owner_as_today).
+pytestmark = pytest.mark.usefixtures("owner_as_today")
+
 HEADER = "━━━ THE DESCENT ━━━"
 DISTILLATE = "2026-07-02_fixture-distill"
 CALM_LINE = (
@@ -192,8 +197,16 @@ def test_foyer_carries_one_descent_line(root, planted):
 
 
 def test_gentle_door_carries_only_the_calm_form(root, planted):
+    from sovereign_stack.lived import GENTLE_HEADER, GENTLE_LINE
+
     text = fx.run_all_doors(root)["gentle"]
+    # The descent voice is exactly the header, its line, a blank. Since
+    # 2026-11-30 (round 1, F5) the lived layer follows under its OWN soft
+    # heading in the same shape, so _block stops at that heading.
     assert _block(text) == [HEADER, CALM_LINE, ""]
+    lines = text.splitlines()
+    i = lines.index(CALM_LINE)
+    assert lines[i + 2 : i + 5] == [GENTLE_HEADER, GENTLE_LINE, ""]
     for absent in ("closes on record", "Distillation", "handed forward", *BETA_TEXT):
         assert absent not in text, absent
     # The input-gated contract: no count, no work vocabulary in the soft line.
@@ -201,7 +214,12 @@ def test_gentle_door_carries_only_the_calm_form(root, planted):
     for word in ("close", "handoff", "thread", "pick", "session", "distill", "due"):
         assert word not in CALM_LINE.lower(), word
     headers = [x for x in text.splitlines() if x.startswith("━━━")]
-    assert headers[headers.index(HEADER) + 1] == "━━━ PROTECTED RECORDS (the coupled drawer) ━━━"
+    # The lived layer's soft heading (round 1, F5) now sits between the
+    # descent voice and the protected drawer; the order is otherwise unchanged.
+    assert headers[headers.index(HEADER) + 1 : headers.index(HEADER) + 3] == [
+        GENTLE_HEADER,
+        "━━━ PROTECTED RECORDS (the coupled drawer) ━━━",
+    ]
 
 
 def test_the_gentle_door_never_reads_the_index(root, planted):

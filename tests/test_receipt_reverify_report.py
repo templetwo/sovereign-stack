@@ -220,8 +220,11 @@ def test_a_receipt_degraded_to_attested_at_write_is_never_verified_even_when_it_
     def _too_slow(_path):
         raise provenance.BoundedIOError("did not complete within 5s")
 
+    # The write reads a file receipt once, through hash_file_stamps_bounded
+    # (version 2, Task 10: digest, length and blob id in one read), so that is
+    # the read this test slows down.
     with monkeypatch.context() as patch:
-        patch.setattr(provenance, "hash_file_bounded", _too_slow)
+        patch.setattr(provenance, "hash_file_stamps_bounded", _too_slow)
         entry = _record(chronicle, "degraded at write", path, _sha(path.read_bytes()))
     assert entry["verified_by"][0]["checked_at_write"] == "attested"
 

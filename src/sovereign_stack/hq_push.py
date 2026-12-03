@@ -79,6 +79,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .owner import read_owner
+
 # ── configuration ──────────────────────────────────────────────────────────
 
 #: The approved plan (2026-10-09): "at most one message every 15 minutes".
@@ -423,12 +425,19 @@ def format_batch(
     an int or an HH:MM made here or validated above; tests feed hostile strings
     into every source and assert none reach this text."""
     stamp = f", nonce {nonce}" if re.fullmatch(r"[0-9a-f]{8,64}", nonce or "") else ""
+    # The owner is named through the one reader (version 2 console, D4,
+    # 2026-12-02); with no settings the words name nobody ("the owner of this
+    # Stack", "the owner's"). Settings are the owner's own file, not input
+    # from a seat or a text, so they are not among the hostile sources above.
+    owner = read_owner()
+    who = " ".join(owner.who().split())  # one line, whatever the file holds
+    whose = " ".join(owner.whose().split())
     lines = [
         f"[HQ console push, batch {int(batch_no)}, {_hm(now)}, console pid {int(console_pid)}{stamp}]",
         (
             f"Automated notice from the cockpit console (sovereign-dashboard-web, pid "
             f"{int(console_pid)}) on this Studio. Metadata only, from a fixed template. "
-            "It is not a message from Anthony and requests nothing beyond your usual "
+            f"It is not a message from {who} and requests nothing beyond your usual "
             "judgment; it cannot approve or authorize anything."
         ),
         f"Since {_hm(since) if since else 'this session started'}:",
@@ -443,9 +452,9 @@ def format_batch(
             else ""
         )
         lines.append(
-            f"- iMessage spool: {int(t['count'])} new inbound row(s) on Anthony's thread, "
+            f"- iMessage spool: {int(t['count'])} new inbound row(s) on {whose} thread, "
             f"newest rowid {int(newest)}{at}. Rows can be echoes of HQ's own outbound SMS "
-            "(2026-10-10 finding); read the thread before treating one as his."
+            f"(2026-10-10 finding); read the thread before treating one as {whose} own."
         )
     for key, label in (("honks", "unacked nape honks"), ("halts", "halt notes")):
         c = pending.get(key)
@@ -461,7 +470,8 @@ def format_batch(
     if o:
         lines.append(
             f"- This panel session passed 24 hours open at {_hm(float(o['at']))}. "
-            'Information only: Anthony removed the clock on 2026-11-04 ("No time window"). '
+            "Information only: this Stack's first owner removed the clock on 2026-11-04 "
+            '("No time window"). '
             "Close when the work or the context calls for it, with the three lines."
         )
     lines.append("If you act on any of this, acknowledge on the Stack as usual.")

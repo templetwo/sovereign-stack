@@ -108,6 +108,8 @@ class TestBareStringAccepted:
 
 class TestEntriesNotMutated:
     def test_no_injected_keys(self, mem):
+        # Empty protected list, as on a real root (an absent one warns).
+        (mem.root / "protected.jsonl").touch()
         rows = mem.recall_insights(domain=DOMAIN, limit=50, exclude_content_class="outcome")
         allowed = {
             "timestamp",

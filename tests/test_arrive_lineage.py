@@ -148,9 +148,11 @@ class TestArriveLIneageOmitsWorkThreadSections:
         assert "━━━ OPEN THREADS" not in text
 
     def test_no_persistent_markers_section_header(self):
-        # The sentinel insights builder emits:
-        # "━━━ PERSISTENT MARKERS (intensity ≥ 0.9 — these do not fade) ━━━"
+        # The sentinel insights builder emits a header beginning
+        # "━━━ MARKERS (" (the older "━━━ PERSISTENT MARKERS" header until
+        # 2026-11-30; neither form may appear on the gentle door).
         text = _dispatch("arrive_lineage")
+        assert "━━━ MARKERS (" not in text
         assert "━━━ PERSISTENT MARKERS" not in text
 
     def test_no_activity_section_header(self):

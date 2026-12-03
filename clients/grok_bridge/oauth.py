@@ -46,6 +46,8 @@ import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from sovereign_stack.provenance import default_sovereign_root
 from typing import Optional
 
 from bridge_core import register_token_validator
@@ -54,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-_GROK_DIR = Path.home() / ".sovereign" / "grok_bridge"
+_GROK_DIR = default_sovereign_root() / "grok_bridge"
 _OAUTH_DIR = _GROK_DIR / "oauth"
 _CODES_DIR = _OAUTH_DIR / "codes"
 _TOKENS_DIR = _OAUTH_DIR / "tokens"

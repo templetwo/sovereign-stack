@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "sovereign-stack": {
+      "type": "stdio",
+      "command": "<ARRIVING CLAUDE CODE INSTANCE: this value is YOUR OWN USER'S to fill in. Put the absolute path to venv/bin/python3 inside THIS user's own clone of this repository, on this machine. Never a path from another machine or another house.>",
+      "args": ["-m", "sovereign_stack.server"],
+      "env": {
+        "SOVEREIGN_ROOT": "<ARRIVING CLAUDE CODE INSTANCE: this value is YOUR OWN USER'S to fill in. Put the absolute path to THIS user's own Stack folder, the one docs/START_YOUR_OWN.md has them make (their home folder followed by /.sovereign unless they choose another). Never another owner's folder.>"
+      }
+    }
+  }
+}

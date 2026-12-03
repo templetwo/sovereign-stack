@@ -96,7 +96,11 @@ class TestF1TheMarkerCarriesCumulativeEvidence:
         sl.scan_all(root)
         path = sl.ledger_path(root)
         data = path.read_bytes()
-        rewritten = data.replace(b'"watch-2/3"', b'"watch-9/9"')
+        # The rows name the default owner (NOBODY since version 2,
+        # 2026-12-02); swap it for another word of the same length.
+        word = json.dumps(sl.NOBODY).encode()
+        rewritten = data.replace(word, word.upper())
+        assert rewritten != data, "premise: the rewrite changed some bytes"
         assert len(rewritten) == len(data), "premise: this rewrite preserves the length"
         path.write_bytes(rewritten)
         field = sl.heartbeat_field(root)
@@ -295,7 +299,7 @@ class TestF3TheHonkFoldIsReal:
         assert row["source"] == "honk"
         assert row["kind"] == "declare_before_verify"
         assert row["opened_at"] == "2026-09-01T00:00:00Z"
-        assert row["owner"] == "watch-2/3"
+        assert row["owner"] == sl.NOBODY  # the default since version 2 (2026-12-02)
         assert row["state"] == "open"
         assert row["concern"] == "declared clean before reading the file"
 
@@ -763,11 +767,19 @@ class TestF9TheWatchLifecycleIsFolded:
     def test_the_three_names_map_to_post_fix_verify(self):
         """ "a seat can open a watch and cannot inspect or cancel it through the
         surviving tool surface." That is a workflow regression, not a
-        retirement."""
+        retirement.
+
+        CHANGED 2026-12-02 (version 2): post_fix_verify itself retired, so the
+        three are no longer folds into it (a fold into a refused name would be
+        the regression above in a new place). Each is an outright retirement
+        whose note names its old fold and says it retired too; the handler
+        tests below keep reaching the retained body directly."""
+        assert "post_fix_verify" in server.RETIRED_TOOLS
         for name in ("watch_status", "watch_cancel", "watch_resample"):
             entry = server.RETIRED_TOOLS[name]
-            assert entry.replacement == "post_fix_verify", name
+            assert entry.replacement is None, name
             assert "mode=" in entry.note, f"{name}'s note does not name the mode"
+            assert "retired on 2026-12-02" in entry.note, name
 
     def test_status_lists_an_open_watch(self, post_fix_root):
         watch_id = _make_watch(post_fix_root)
@@ -806,8 +818,12 @@ class TestF9TheWatchLifecycleIsFolded:
     def test_an_unknown_mode_is_refused(self, post_fix_root):
         assert "mode must be" in _post_fix({"mode": "banana"})
 
-    def test_the_mode_is_published(self):
-        tool = next(t for t in asyncio.run(server.list_tools()) if t.name == "post_fix_verify")
+    def test_the_mode_is_declared(self):
+        """Was "is published". post_fix_verify retired from the published
+        surface on 2026-12-02; its schema is retained in the full registry,
+        mode and all, so un-retiring it is one line."""
+        assert "post_fix_verify" not in {t.name for t in asyncio.run(server.list_tools())}
+        tool = next(t for t in server._registered_tools() if t.name == "post_fix_verify")
         assert tool.inputSchema["properties"]["mode"]["enum"] == [
             "verify",
             "status",

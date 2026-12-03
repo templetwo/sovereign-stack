@@ -501,7 +501,7 @@ class TestFormatSentinels:
     def test_all_superseded_still_announces_holdback(self):
         entries = [_sentinel("buried marker", superseded_by="a" * 64)]
         lines = format_sentinels(entries)
-        assert lines[0].startswith("━━━ PERSISTENT MARKERS")
+        assert lines[0].startswith("━━━ MARKERS (")
         assert "buried marker" not in "\n".join(lines)
         assert "(1 superseded marker held back" in "\n".join(lines)
 
