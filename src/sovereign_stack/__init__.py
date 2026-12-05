@@ -74,9 +74,9 @@ if __version__ is None:
         try:
             __version__ = _pkg_version("sovereign-stack")
         except PackageNotFoundError:
-            __version__ = "2.0.2"
+            __version__ = "2.0.3"
     except ImportError:
-        __version__ = "2.0.2"
+        __version__ = "2.0.3"
 
 # The version is settled above, before any submodule loads (E402 by design).
 from .coherence import AGENT_MEMORY_SCHEMA, Coherence  # noqa: E402

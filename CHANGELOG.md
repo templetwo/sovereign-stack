@@ -13,6 +13,23 @@ _Nothing yet._
 
 ---
 
+## [2.0.3] - 2026-12-05
+
+A patch release for Python 3.10, which the Stack supports. Nothing already written in a Stack's record is touched, and no tool is added or retired (`list_tools()` publishes 40). On Python 3.11 and later nothing a seat sees or does changes. To upgrade, restart the Stack so it loads the new code.
+
+### Fixed
+
+- **On Python 3.10 some readers fell back from moments to text, and said nothing.** Python 3.10's `datetime.fromisoformat` refuses a trailing `Z`, a fraction of a second that is not 3 or 6 digits, and an offset written `+0000` or `+00`; Python 3.11 and later read them. Several readers caught that refusal and carried on as if the stamp could not be read. On 3.10 the per-turn priors showed a honk's raw stored stamp instead of the owner's local time and left such a honk out of the recent-honk window; the recency score behind `reflexive_surface` and `triage_threads` read a `Z` stamp as zero days old, so the entry ranked as new and a tie was broken against the moments; `context_retrieve` gave such an insight no recency bonus, so it ranked low or dropped out; the retry-dedup probe and the id derived for a legacy open thread treated such a stamp as unreadable; the synthesis daemon left such an entry out of its window; and the comms reader placed such a message as if it were the oldest and ignored such a bound. A new `provenance.read_iso` gives on Python 3.10 the answer 3.11 and later give: the builtin first, then the Stack's shared stamp grammar (`instants`) for the forms the builtin refused. Those readers now go through it. What it returns has the builtin's shape: the stamp's own clock time with its own offset, or a time with no zone when the stamp has none, so each reader reads a stamp with no zone exactly as it did before.
+- **The test matrix reports each Python version for itself.** The CI test job no longer stops the other Python versions when one fails (`fail-fast: false`), so a failure on one version can no longer hide a failure on another.
+
+### Known limits
+
+- On Python 3.10, `read_iso` reads only the forms the shared stamp grammar reads. The compact forms Python 3.11 and later also accept (`20261205T120000`, a time written without colons, a lowercase `t` between date and time, an offset with seconds) are still refused there, as they were before.
+- A stamp with no zone is still read differently by different readers (as UTC, as the machine's local time, or by `instants`' rule for stored stamps), as before this release; this release changes none of those readings.
+- Other readers that call `fromisoformat` directly were checked and left as they are: they read stamps this code wrote itself, or refuse loudly, or on 3.10 report a wrong age or a wrong stale flag rather than showing a raw stamp, misordering or dropping an entry. The signal ledger's parser is among them, because it also decides which records the ledger accepts. The bridge runs on Python 3.11 and later only.
+
+---
+
 ## [2.0.2] - 2026-12-02
 
 A patch release that changes wording only. Comments, docstrings and test values were cleaned of three kinds of text that meant nothing to a reader of the code, or did not belong in it: a few words left over from a quotation an earlier release removed, the owner's first name beside the description of the lived layer, and the names of the internal build steps that wrote a comment.

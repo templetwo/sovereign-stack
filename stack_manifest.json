@@ -1,6 +1,6 @@
 {
   "manifest_schema_version": 1,
-  "version": "2.0.2",
+  "version": "2.0.3",
   "source_commit": "f365c8d5296e4c3f8b6342111fae9a7be08a6218",
   "working_tree_dirty": true,
   "tools_count": 40,
