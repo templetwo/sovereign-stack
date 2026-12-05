@@ -284,11 +284,28 @@ def test_the_factory_matches_the_sdks_expected_signature():
 
 
 def test_the_factory_installs_the_hook_and_keeps_the_sdk_defaults():
+    """The bridge's factory is the SDK's constructor plus one hook, nothing else.
+
+    ⚠ COMPARED WITH THE SDK, NOT WITH A COPIED VALUE. This test once asserted
+    `follow_redirects is True`, which was the SDK's default up to mcp 1.29.
+    mcp 1.30 leaves it at the httpx default (off) and follows same-origin
+    redirects inside its transports instead (`stream_within_origin` in
+    `mcp.shared._httpx_utils`). The bridge delegates, so it followed the SDK
+    correctly; the test had pinned a library detail. It now asks the SDK's own
+    `create_mcp_http_client` what the defaults are and holds the bridge to them.
+    """
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
     client = bridge._mcp_client_factory(headers={"x-test": "1"})
+    sdk = create_mcp_http_client(headers={"x-test": "1"})
     try:
         assert bridge._read_error_body in client.event_hooks["response"]
+        assert bridge._read_error_body not in sdk.event_hooks["response"]
         # Delegated to the SDK constructor, so MCP's own defaults survive.
-        assert client.follow_redirects is True
+        assert client.follow_redirects == sdk.follow_redirects
+        assert client.max_redirects == sdk.max_redirects
+        assert client.timeout == sdk.timeout
         assert client.headers["x-test"] == "1"
     finally:
         _run(client.aclose())
+        _run(sdk.aclose())

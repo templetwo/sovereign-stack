@@ -45,7 +45,9 @@ no-op:
      TestClient(...)`, check where it binds before you do.
 """
 
+import io
 import json
+import logging
 import os
 import re
 import signal
@@ -1288,22 +1290,54 @@ def test_writepath_auth_bypass_still_works(monkeypatch, calls):
 # ── Audit ───────────────────────────────────────────────────────────────────
 
 
+class _Collect(logging.Handler):
+    """Keeps every record handed to it, once each, in order."""
+
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def _audit_lines(caplog, run):
+    """The seat-auth records one `run()` produced, each counted once.
+
+    ⚠ COUNTED ON A HANDLER ON THE `seat-auth` LOGGER ITSELF, NOT FROM caplog.
+    The logger is non-propagating on purpose (seat_identity.py). These tests
+    used to flip `propagate` on so caplog's root handler would see the records.
+    pytest 9.2 also attaches caplog's handler directly to every logger that is
+    non-propagating when a test starts (`catching_logs.__enter__`), so with the
+    flip each record reached caplog twice, by both routes, and one request
+    looked like two audit lines. The bridge never wrote two (see
+    test_one_request_writes_one_line_where_the_line_is_written). A handler of
+    our own on the logger, with `propagate` left as the bridge set it, sees
+    each record exactly once under every pytest. `caplog` stays in the
+    signature so the callers' fixtures are unchanged; it is not read.
+    """
+    collect = _Collect()
+    si.audit_log.addHandler(collect)
+    try:
+        run()
+    finally:
+        si.audit_log.removeHandler(collect)
+    return [r.getMessage() for r in collect.records]
+
+
 def test_every_seat_request_emits_one_audit_line(registry, calls, caplog):
     """Allowed AND denied. An audit trail that records refusals but not grants
     is the wrong half — and 'allowed' is the line that would vanish if this
     logger were left to the root config (bridge.py sets none, so lastResort
     emits WARNING and above only)."""
     stranger = "seat-that-was-never-seated"
-    with caplog.at_level("INFO", logger="seat-auth"):
-        si.audit_log.propagate = True  # caplog reads the root handler
-        try:
-            call(client(), READ_TOOL, seat_hdr())
-            call(client(), "set_policy", seat_hdr())
-            call(client(env_seat=stranger), READ_TOOL, seat_hdr(stranger))
-        finally:
-            si.audit_log.propagate = False
 
-    lines = [r.getMessage() for r in caplog.records if r.name == "seat-auth"]
+    def run():
+        call(client(), READ_TOOL, seat_hdr())
+        call(client(), "set_policy", seat_hdr())
+        call(client(env_seat=stranger), READ_TOOL, seat_hdr(stranger))
+
+    lines = _audit_lines(caplog, run)
     assert len(lines) == 3
     # Fields are repr()'d now — see test_a_forged_audit_line_is_impossible.
     # The pid is on the line because attribution is the asset: the seat STRING
@@ -1316,14 +1350,40 @@ def test_every_seat_request_emits_one_audit_line(registry, calls, caplog):
     assert MASTER not in "".join(lines)
 
 
-def _audit_lines(caplog, run):
-    with caplog.at_level("INFO", logger="seat-auth"):
-        si.audit_log.propagate = True
-        try:
-            run()
-        finally:
-            si.audit_log.propagate = False
-    return [r.getMessage() for r in caplog.records if r.name == "seat-auth"]
+def test_one_request_writes_one_line_where_the_line_is_written(registry, calls):
+    """ONE REQUEST, ONE AUDIT LINE, counted at the place the line is written.
+
+    The bridge's audit line leaves through ONE handler: the stderr handler
+    seat_identity.py puts on the `seat-auth` logger (launchd collects stderr).
+    This test points that same handler at a buffer, sends one allowed and one
+    denied seat request, and counts the newlines it actually wrote: two
+    requests, two lines. It also holds the other way a line could be written
+    twice: the logger stays non-propagating, and nothing of it reaches a
+    handler on the root logger, where a host's logging setup would write it
+    again.
+    """
+    written = [h for h in si.audit_log.handlers if type(h) is logging.StreamHandler]
+    assert len(written) == 1, "the audit logger should carry exactly its own stderr handler"
+    root_seen = _Collect()
+    root = logging.getLogger()
+    buf = io.StringIO()
+    old_stream = written[0].setStream(buf)
+    root.addHandler(root_seen)
+    try:
+        call(client(), READ_TOOL, seat_hdr())
+        call(client(), "set_policy", seat_hdr())
+    finally:
+        root.removeHandler(root_seen)
+        written[0].setStream(old_stream)
+
+    lines = buf.getvalue().splitlines()
+    assert buf.getvalue().count("\n") == 2, f"two requests, expected two lines: {lines!r}"
+    assert "outcome='allowed' reason='ok'" in lines[0]
+    assert "outcome='denied' reason='governance'" in lines[1]
+    assert si.audit_log.propagate is False, "the audit logger must not hand its lines on"
+    assert not [r for r in root_seen.records if r.name == "seat-auth"], (
+        "an audit record reached the root logger, so a host's logging setup would write it twice"
+    )
 
 
 def test_the_audit_line_names_all_three_pids(registry, calls, caplog, surface):
