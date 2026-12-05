@@ -19,7 +19,7 @@ from pathlib import Path
 from . import lived as lived_mod
 from .ground import _truncate, load_ground_entries
 from .instants import stamp_key
-from .provenance import receipt_stamp_counts
+from .provenance import read_iso, receipt_stamp_counts
 from .stack_time import shown_stamp
 
 # ── Time ──
@@ -31,11 +31,17 @@ def days_old(iso_timestamp: str | None) -> int:
 
     Returns 0 if unparseable, missing, or in the future. Tz-aware and
     tz-naive inputs both work (if naive, treated as local time).
+
+    Read by provenance.read_iso (2026-12-05): on Python 3.10 the builtin
+    refused "Z", a fraction that is not 3 or 6 digits and "+0000", so such a
+    stamp read as 0 days old, and every recency score built on this age
+    (reflexive, triage) ranked it as brand new. read_iso answers on 3.10 what
+    3.11 and later answer; what is returned is otherwise unchanged.
     """
     if not iso_timestamp:
         return 0
     try:
-        ts = datetime.fromisoformat(iso_timestamp)
+        ts = read_iso(iso_timestamp)
     except (ValueError, TypeError):
         return 0
     if ts.tzinfo is not None:

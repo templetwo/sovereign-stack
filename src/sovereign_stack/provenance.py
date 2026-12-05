@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import store_identity
+from .instants import _parts as _stamp_parts
 from .instants import stamp_key
 from .live_store_guard import refuse_if_test_targets_live
 from .record_lock import append_only_ledger
@@ -103,6 +104,65 @@ def iso_parseable(raw: str) -> str:
     if isinstance(raw, str) and raw.endswith("Z"):
         return raw[:-1] + "+00:00"
     return raw
+
+
+# The partial forms instants' grammar reads but Python 3.11's and 3.12's
+# fromisoformat refuse: a bare year and a year-month. read_iso keeps refusing
+# them so that it answers on 3.10 exactly what it answers on 3.11 and later.
+_COARSER_THAN_A_DAY = frozenset({"year", "month"})
+# Whitespace between the time and its zone (an offset or an uppercase "Z").
+# Python 3.11's and 3.12's builtin (measured) refuse it after a 1 to 5 digit
+# fraction, dot or comma; with no fraction they read exactly ONE of space, tab,
+# newline, carriage return, vertical tab or form feed, and refuse two or more,
+# or any other whitespace character. read_iso refuses all of those, and also a
+# comma fraction of 6 or more digits and any longer or wider gap after a 6+
+# digit fraction, which those builtins read (and on 3.11 and later the builtin
+# answers first): so it never reads a form the 3.11 and 3.12 builtin refuses,
+# and on 3.10 those few longer forms stay refused, as they were before.
+_SPACE_BEFORE_ZONE = re.compile(
+    r"(?:\.\d{1,5}|,\d+)\s+(?:[+-]\d|Z)|(?:\s{2,}|[^\S \t\n\r\x0b\x0c])(?:[+-]\d|Z)"
+)
+
+
+def read_iso(raw):
+    """``datetime.fromisoformat(raw)``, with the same answer on Python 3.10 as
+    on 3.11 and later.
+
+    WHY. Python 3.10's ``fromisoformat`` refuses a trailing "Z", a fraction
+    that is not 3 or 6 digits, and an offset written "+0000" or "+00"; 3.11
+    and later read them. A reader that swallowed that refusal on 3.10 showed
+    a raw stamp, sorted by text, or dropped an entry, silently. The stack's
+    shared stamp grammar (instants) reads all of those on every interpreter.
+
+    WHAT IT RETURNS, exactly what the builtin returns: the stamp's own wall
+    clock with its own offset attached, or a NAIVE datetime when the stamp
+    carries no zone. It does not convert to UTC and it does not apply
+    instants' zone-less rule (NAIVE_STAMP_TZ): each caller keeps the reading
+    of a zone-less stamp it already had. Nothing returned is written back.
+
+    HOW. The builtin first, so wherever the running interpreter's builtin
+    reads a stamp the answer is unchanged. Only where it refuses one is the
+    shared grammar (instants._parts) asked, and only for forms that 3.11's
+    builtin also reads: a lowercase "z", a bare year or year-month,
+    whitespace before the offset or "Z" of the kinds _SPACE_BEFORE_ZONE
+    names, and surrounding whitespace stay refused, as they are on 3.11 and
+    3.12 (that rule also refuses a few longer forms 3.11 reads, so on 3.10
+    they stay refused, as before).
+
+    Raises like the builtin: ValueError for a string that is not a stamp,
+    TypeError for a value that is not a string."""
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        pass
+    parts = None
+    if raw == raw.strip() and not raw.endswith("z") and not _SPACE_BEFORE_ZONE.search(raw):
+        parts = _stamp_parts(raw)
+    if parts is not None:
+        wall, precision, zone = parts
+        if precision not in _COARSER_THAN_A_DAY:
+            return wall if zone is None else wall.replace(tzinfo=zone)
+    raise ValueError(f"Invalid isoformat string: {raw!r}")
 
 
 def default_sovereign_root() -> Path:

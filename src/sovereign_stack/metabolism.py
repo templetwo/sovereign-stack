@@ -28,6 +28,7 @@ from .provenance import (
     build_supersession_record,
     chronicle_write_lock,
     derive_claim_id,
+    read_iso,
 )
 from .record_lock import record_file_lock
 
@@ -882,12 +883,16 @@ async def handle_metabolism_tool(name, arguments):
                 len(all_context_words & domain_words) * 3
             )  # domain match weighted higher
 
-            # Recency bonus
+            # Recency bonus. provenance.read_iso (2026-12-05): on Python 3.10
+            # the builtin refused a fraction that is not 3 or 6 digits and
+            # "+0000", so such an insight lost its recency bonus and ranked
+            # (or dropped out) as if it were very old. read_iso answers on
+            # 3.10 what 3.11 and later answer.
             ts = ins.get("timestamp", "")
             try:
                 if "T" in ts:
                     age_hours = (
-                        time.time() - datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+                        time.time() - read_iso(ts.replace("Z", "+00:00")).timestamp()
                     ) / 3600
                 else:
                     age_hours = 9999

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from .instants import stamp_key
+from .provenance import read_iso
 
 COMMS_DIR = Path.home() / ".sovereign" / "comms"
 DEFAULT_CHANNEL = "general"
@@ -57,9 +58,13 @@ def _parse_timestamp(value) -> float | None:
         except ValueError:
             pass
         try:
-            # Support trailing 'Z' and offset forms.
+            # Support trailing 'Z' and offset forms. provenance.read_iso
+            # (2026-12-05): on Python 3.10 the builtin refused a fraction that
+            # is not 3 or 6 digits and "+0000", so such a message sorted as
+            # epoch 0 and such a since/until bound was ignored. read_iso
+            # answers on 3.10 what 3.11 and later answer.
             s = value.replace("Z", "+00:00")
-            return datetime.fromisoformat(s).timestamp()
+            return read_iso(s).timestamp()
         except ValueError:
             return None
     return None

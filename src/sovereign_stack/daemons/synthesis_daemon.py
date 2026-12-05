@@ -163,8 +163,12 @@ class RunResult:
 
 
 def _iso_to_dt(s: str) -> datetime | None:
+    # provenance.read_iso (2026-12-05): on Python 3.10 the builtin refused a
+    # fraction that is not 3 or 6 digits and "+0000", and the entry carrying
+    # such a stamp was silently left out of the window. read_iso answers on
+    # 3.10 what 3.11 and later answer; nothing else about the return changes.
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return provenance.read_iso(s.replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return None
 

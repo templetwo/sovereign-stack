@@ -177,11 +177,26 @@ def _parse_iso(ts: str | None) -> datetime | None:
     THE NORMALIZATION IS FOR THE PARSER, NEVER FOR THE STORE — nothing here
     writes the returned value back; `timestamp` is in `derive_claim_id`'s
     preimage, so rewriting the string would move an entry's id.
+
+    THE OTHER FORMS PYTHON 3.10 REFUSED PARSE HERE TOO (2026-12-05): a fraction
+    that is not 3 or 6 digits and an offset written "+0000" or "+00" are read
+    by `provenance.read_iso`, which answers on 3.10 what 3.11 and later answer
+    (the builtin first, then the stack's shared stamp grammar in instants).
+    Before, on 3.10 those parsed to None here, and the readers below fell back
+    silently: reflexive showed the raw stamp instead of the local time, the
+    honk window skipped the honk, and the dedup probe and the thread-id
+    backfills behaved as for an unreadable stamp.
+
+    WHAT IS RETURNED IS UNCHANGED: the stamp's own wall clock with its own
+    offset, or a NAIVE datetime for a stamp with no zone, exactly as before.
+    Not converted to UTC, because the thread-id backfill takes the strftime of
+    this wall clock; not read by instants' zone-less rule, because the dedup
+    probe answers "no hit" for a naive stamp and seasons reads one as UTC.
     """
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(provenance.iso_parseable(ts))
+        return provenance.read_iso(provenance.iso_parseable(ts))
     except ValueError:
         return None
 
