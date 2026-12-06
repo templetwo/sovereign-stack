@@ -13,6 +13,7 @@ from conftest import (
     all_persisted_text,
     good_reply_for,
     make_fake_cosmic,
+    needs_sanitizer,
     write_proposal,
 )
 
@@ -40,6 +41,7 @@ SYNTH_BIOMED = (
 # ---------------------------------------------------------- direction (a): denylist
 
 
+@needs_sanitizer
 def test_denylist_queue_yields_metadata_only(sov_root, clean_fetchers, tmp_path):
     write_proposal(
         sov_root,
@@ -61,6 +63,7 @@ def test_denylist_queue_yields_metadata_only(sov_root, clean_fetchers, tmp_path)
     assert item["size"] > 0
 
 
+@needs_sanitizer
 def test_denylist_floor_tool_and_names(sov_root, clean_fetchers, tmp_path):
     write_proposal(
         sov_root,

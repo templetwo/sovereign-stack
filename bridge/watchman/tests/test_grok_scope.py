@@ -4,9 +4,10 @@ computed against the capped set (found at the 2026-08-03 baptism: a 200-item
 digest blew the invocation timeout)."""
 
 import watchman_sweep
-from conftest import good_reply_for, make_fake_cosmic, write_proposal
+from conftest import good_reply_for, make_fake_cosmic, needs_sanitizer, write_proposal
 
 
+@needs_sanitizer
 def test_cap_limits_what_grok_sees_and_envelope_says_so(
     sov_root, clean_fetchers, tmp_path, monkeypatch
 ):
@@ -23,6 +24,7 @@ def test_cap_limits_what_grok_sees_and_envelope_says_so(
     assert len(env["items"]) == 4, "every item still lands in the spool"
 
 
+@needs_sanitizer
 def test_filesystem_items_outrank_comms_under_the_cap(
     sov_root, clean_fetchers, tmp_path, monkeypatch
 ):

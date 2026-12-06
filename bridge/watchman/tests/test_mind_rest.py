@@ -16,6 +16,7 @@ from conftest import (
     good_reply_for,
     invocations,
     make_fake_cosmic,
+    needs_sanitizer,
     write_proposal,
 )
 
@@ -30,6 +31,7 @@ def streak(root):
     return int(watchman_sweep.load_state(root).get("mind_failure_streak", 0) or 0)
 
 
+@needs_sanitizer
 def test_a_resting_mind_never_spawns(sov_root, clean_fetchers, tmp_path):
     seed_streak(sov_root, watchman_sweep.mind_rest_threshold())
     write_proposal(sov_root, "grok_bridge", "rest1.json")
@@ -45,6 +47,7 @@ def test_a_resting_mind_never_spawns(sov_root, clean_fetchers, tmp_path):
     assert "instrument:mind" in spool, "resting must be announced urgently"
 
 
+@needs_sanitizer
 def test_resting_still_consumes_deltas_mechanically(sov_root, clean_fetchers, tmp_path):
     seed_streak(sov_root, watchman_sweep.mind_rest_threshold())
     write_proposal(sov_root, "grok_bridge", "rest2.json")
@@ -56,6 +59,7 @@ def test_resting_still_consumes_deltas_mechanically(sov_root, clean_fetchers, tm
     assert ref not in refs2, "a rested item lands in the spool once, not forever"
 
 
+@needs_sanitizer
 def test_spawned_failure_increments_streak_and_holds_highwater(
     sov_root, clean_fetchers, tmp_path, monkeypatch
 ):
@@ -82,6 +86,7 @@ def test_spawned_failure_increments_streak_and_holds_highwater(
     assert streak(sov_root) == 0, "a completed spawn proves the mind path again"
 
 
+@needs_sanitizer
 def test_spawn_failed_does_not_increment(sov_root, clean_fetchers):
     write_proposal(sov_root, "grok_bridge", "nospawn.json")
     env = watchman_sweep.run_sweep(
@@ -97,6 +102,7 @@ def test_reset_mind_flag_re_arms(sov_root, clean_fetchers):
     assert streak(sov_root) == 0
 
 
+@needs_sanitizer
 def test_quarantine_write_failure_after_spawn_is_not_mislabeled_spawn_failed(
     sov_root, clean_fetchers, tmp_path, monkeypatch
 ):

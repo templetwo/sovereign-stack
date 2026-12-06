@@ -20,6 +20,7 @@ from conftest import (
     good_reply_for,
     invocations,
     make_fake_cosmic,
+    needs_sanitizer,
     write_proposal,
 )
 
@@ -183,6 +184,7 @@ def test_a_sanitizer_failure_is_re_examined_once_repaired(
 # ======================================== finding 9: reply coverage accounting
 
 
+@needs_sanitizer
 def test_an_omitted_digest_item_is_counted_and_raises_the_ceiling(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -212,6 +214,7 @@ def test_an_omitted_digest_item_is_counted_and_raises_the_ceiling(
     assert "grok-omitted" in latest
 
 
+@needs_sanitizer
 def test_an_extra_item_is_recorded_with_a_skepticism_note(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -234,6 +237,7 @@ def test_an_extra_item_is_recorded_with_a_skepticism_note(
     assert "skepticism" in extra_line["reason"].lower()
 
 
+@needs_sanitizer
 def test_full_coverage_stays_parsed(sov_root, clean_fetchers, tmp_path):
     write_proposal(sov_root, "grok_bridge", "covered.json")
     ref = "grok_bridge/pending_writes/covered.json"
@@ -254,6 +258,7 @@ def test_full_coverage_stays_parsed(sov_root, clean_fetchers, tmp_path):
     }
 
 
+@needs_sanitizer
 def test_a_banner_json_fragment_does_not_win_over_the_envelope(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -272,6 +277,7 @@ def test_a_banner_json_fragment_does_not_win_over_the_envelope(
 # ======================================== finding 10: grok_invoked must be true
 
 
+@needs_sanitizer
 def test_a_spawn_failure_is_its_own_state_and_claims_no_spend(sov_root, clean_fetchers):
     """grok_invoked was stamped True even when NO process ever ran, so a reader
     auditing spend from spool.jsonl alone would miscount."""
@@ -286,6 +292,7 @@ def test_a_spawn_failure_is_its_own_state_and_claims_no_spend(sov_root, clean_fe
     assert env["severity_ceiling"] == "attend"
 
 
+@needs_sanitizer
 def test_a_real_process_that_answers_garbage_is_spawned_not_failed(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -307,6 +314,7 @@ def test_a_dry_run_reports_not_attempted(sov_root, clean_fetchers):
 # ============================================== finding 11: dry-run purity
 
 
+@needs_sanitizer
 def test_a_dry_run_does_not_consume_the_deltas_a_live_sweep_needs(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -358,6 +366,7 @@ def test_a_dry_run_does_not_advance_an_existing_high_water(
 # ============================================== finding 12: count consistency
 
 
+@needs_sanitizer
 def test_comms_note_reconciles_with_the_items_it_produced(sov_root, clean_fetchers):
     """The note said 'unread=N' while N included messages the sweep then
     dropped, so the note and items_seen disagreed by the skipped count with

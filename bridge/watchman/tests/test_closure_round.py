@@ -20,6 +20,7 @@ from conftest import (
     all_persisted_text,
     good_reply_for,
     make_fake_cosmic,
+    needs_sanitizer,
     write_proposal,
 )
 
@@ -51,6 +52,7 @@ def prompt_text(sov_root):
 # ============================================================ L1: dict KEYS
 
 
+@needs_sanitizer
 def test_a_dict_key_is_sanitized_like_any_other_string():
     """Keys used to be skipped entirely — _collect_string_paths walked
     dict.values() only, so a key was copied VERBATIM into the digest handed to
@@ -67,6 +69,7 @@ def test_a_dict_key_is_sanitized_like_any_other_string():
     assert "queue" in safe, "clean keys must be unaffected"
 
 
+@needs_sanitizer
 def test_a_dict_key_is_length_capped_like_any_other_field():
     """200 chars, and the cut is STATED — the same rule values already had. An
     unbounded key is an unbounded shipment exactly like an unbounded value."""
@@ -168,6 +171,7 @@ def test_a_policy_that_denies_something_still_loads(tmp_path):
 # ==================================================== L3: the surfaces block
 
 
+@needs_sanitizer
 def test_a_surface_error_string_is_sanitized_before_it_travels(
     sov_root, clean_fetchers
 ):
@@ -229,6 +233,7 @@ def test_surface_errors_are_still_reported_when_the_redactor_is_dead(
 # ================================================ L4: mixed script fails closed
 
 
+@needs_sanitizer
 def test_a_mixed_script_token_in_a_body_fails_closed(sov_root, clean_fetchers):
     """MIXED SCRIPT IS THE ACTUAL ATTACK SHAPE and the map cannot be the
     defence: a map only knows the confusables someone remembered to add. This
@@ -240,6 +245,7 @@ def test_a_mixed_script_token_in_a_body_fails_closed(sov_root, clean_fetchers):
     assert "preview" not in env["items"][0]
 
 
+@needs_sanitizer
 def test_a_mixed_script_token_in_metadata_fails_closed(sov_root, clean_fetchers):
     """Same rule on the metadata side. 'generаl' folds to 'general' — no
     denylist term, no content term — so nothing else in the build catches it."""
@@ -267,6 +273,7 @@ def _state_for(body, meta=None):
     return sanitizer.preview_for(body, dict(meta or CLEAN_META), policy)[1]
 
 
+@needs_sanitizer
 def test_the_mixed_script_check_runs_on_raw_not_folded_text():
     """THE ORDERING GUARD, asserted through the public decision point so it is
     red on the old tree for the right reason.
@@ -282,6 +289,7 @@ def test_the_mixed_script_check_runs_on_raw_not_folded_text():
     assert _state_for(f"note about {sanitizer.fold(MIXED_WORD)} here") == "sanitized"
 
 
+@needs_sanitizer
 def test_a_pure_single_script_word_is_a_documented_residual_not_a_hit():
     """States the RESIDUAL as a test, so the README's claim is checkable.
 
@@ -310,6 +318,7 @@ def test_a_pure_single_script_word_is_a_documented_residual_not_a_hit():
         ),
     ],
 )
+@needs_sanitizer
 def test_a_masked_run_cannot_hide_a_content_term_from_the_gate(body, why):
     """THE ONE TEST IN THIS ROUND THAT CATCHES A DEFECT THE ROUND ITSELF
     INTRODUCED.
@@ -333,6 +342,7 @@ def test_a_masked_run_cannot_hide_a_content_term_from_the_gate(body, why):
     assert _state_for(body) == "metadata-only:content-flagged", why
 
 
+@needs_sanitizer
 def test_masking_tokens_and_markers_never_trip_the_mixed_script_check():
     """The check ignores non-letters, so the build's OWN typed tokens and the
     truncation marker cannot flag every item forever. A defence that fires on
@@ -349,6 +359,7 @@ def test_masking_tokens_and_markers_never_trip_the_mixed_script_check():
 # ================================================= L5: the ref fallback is gone
 
 
+@needs_sanitizer
 def test_a_reply_item_with_only_a_ref_can_never_claim_a_slot(
     sov_root, clean_fetchers, tmp_path
 ):
@@ -419,6 +430,7 @@ def test_a_run_mixing_both_base64_alphabets_is_masked():
         pytest.param(f"{SYNTH_AKIA}TAIL", SYNTH_AKIA, id="aws-trailing-glue"),
     ],
 )
+@needs_sanitizer
 def test_a_word_glued_credential_is_masked_before_the_redactor(
     sov_root, clean_fetchers, glued, secret
 ):
@@ -448,6 +460,7 @@ def test_a_word_glued_credential_is_masked_before_the_redactor(
     assert secret not in prompt_text(sov_root)
 
 
+@needs_sanitizer
 def test_the_pre_pass_covers_metadata_too(sov_root, clean_fetchers):
     write_proposal(
         sov_root,
@@ -461,6 +474,7 @@ def test_the_pre_pass_covers_metadata_too(sov_root, clean_fetchers):
     assert "<TOKEN-SHAPED:len=" in env["items"][0]["declared_domain"]
 
 
+@needs_sanitizer
 def test_a_bare_high_entropy_run_is_masked_and_a_repetitive_one_is_not(
     sov_root, clean_fetchers
 ):
@@ -660,6 +674,7 @@ def _reply(**over):
         ),
     ],
 )
+@needs_sanitizer
 def test_a_reply_of_the_wrong_shape_is_quarantined(
     sov_root, clean_fetchers, tmp_path, over, why
 ):
@@ -678,6 +693,7 @@ def test_a_reply_of_the_wrong_shape_is_quarantined(
     assert "identity" in open(env["quarantine_file"]).read()
 
 
+@needs_sanitizer
 def test_a_well_shaped_reply_still_parses(sov_root, clean_fetchers, tmp_path):
     """The strictness must not swing the other way."""
     write_proposal(sov_root, "grok_bridge", "h1.json")
@@ -690,6 +706,7 @@ def test_a_well_shaped_reply_still_parses(sov_root, clean_fetchers, tmp_path):
 # ============================================ H3: state-save ordering
 
 
+@needs_sanitizer
 def test_a_failure_after_collection_leaves_the_high_water_byte_identical(
     sov_root, clean_fetchers, tmp_path, monkeypatch
 ):
@@ -765,6 +782,7 @@ def test_the_spool_is_written_before_the_state_is_saved(sov_root, clean_fetchers
 # ============================================ H4: duplicate demotion
 
 
+@needs_sanitizer
 def test_a_duplicated_digest_id_demotes_the_reply(sov_root, clean_fetchers, tmp_path):
     """The label and the arithmetic used to disagree: duplicated_refs raised an
     attend line while grok_reply_state still read 'parsed'. A reader trusting

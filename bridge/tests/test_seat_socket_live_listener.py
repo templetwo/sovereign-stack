@@ -37,6 +37,7 @@ The 23 tests that did it are named in `test_the_incident_path_is_named`.
 import errno
 import os
 import socket
+import stat
 import sys
 import threading
 import time
@@ -46,6 +47,21 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import seat_socket as ss  # noqa: E402
+
+# ⚠ A MACOS BEHAVIOUR SOME TESTS BELOW REST ON, SAID SO RATHER THAN LEFT TO
+# FAIL: a connect to a live listener whose backlog is full is refused with
+# ECONNREFUSED on macOS, and Linux answers EAGAIN. Each marked test skips on any
+# system that is not macOS. What the liveness probe does on Linux is not proven
+# by this file.
+_FULL_BACKLOG_IS_REFUSED = pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason=(
+        "rests on macOS behaviour: a connect to a live Unix-socket listener "
+        "whose backlog is full is refused with ECONNREFUSED, the errno a stale "
+        "socket file gives; Linux answers EAGAIN, so the saturated-listener "
+        "premise does not hold on this system"
+    ),
+)
 
 
 @pytest.fixture
@@ -219,18 +235,26 @@ def test_a_stale_socket_file_is_still_replaced(stale_socket_file):
     """
     assert stale_socket_file.exists()
     assert not _answers(stale_socket_file), "premise: nothing may be listening"
-    inode_before = os.lstat(stale_socket_file).st_ino
 
     returned = ss.prepare_socket_path(stale_socket_file)
 
     assert returned == stale_socket_file
     assert not stale_socket_file.exists(), "the stale file was not cleared"
-    # And a real bind now succeeds on the cleared path, with a NEW inode.
+    # And a real bind now succeeds on the cleared path, and the path ANSWERS:
+    # it is the new listener, not the stale file, which never answered.
+    #
+    # NOT an inode comparison. An earlier version asserted the new file's
+    # st_ino differed from the stale one's. That holds on macOS (APFS does not
+    # hand a freed inode number to the next file at once) and failed on Linux,
+    # where the file system gave the new socket the very number just freed.
+    # An inode number names a slot, not a file; whether the path answers is
+    # the behaviour this test is about.
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         srv.bind(str(stale_socket_file))
         srv.listen(1)
-        assert os.lstat(stale_socket_file).st_ino != inode_before
+        assert stat.S_ISSOCK(os.lstat(stale_socket_file).st_mode)
+        assert _answers(stale_socket_file), "the re-bound path does not answer"
     finally:
         srv.close()
 
@@ -432,6 +456,7 @@ def saturated_listener(short_sock_path):
         srv.close()
 
 
+@_FULL_BACKLOG_IS_REFUSED
 def test_a_full_backlog_refuses_exactly_like_a_stale_file(saturated_listener):
     """THE PREMISE, PINNED. If this ever stops being true the two tests below
     are measuring a world that no longer exists, and they should fail loudly
@@ -445,6 +470,7 @@ def test_a_full_backlog_refuses_exactly_like_a_stale_file(saturated_listener):
         c.close()
 
 
+@_FULL_BACKLOG_IS_REFUSED
 def test_a_backlog_that_drains_inside_the_window_reads_live(saturated_listener):
     """WHAT THE RETRY BUYS, proved rather than asserted.
 
@@ -479,6 +505,7 @@ def test_a_backlog_that_drains_inside_the_window_reads_live(saturated_listener):
     assert accepted, "premise: the drain must actually have accepted something"
 
 
+@_FULL_BACKLOG_IS_REFUSED
 def test_RESIDUAL_a_permanently_saturated_backlog_still_reads_dead(saturated_listener):
     """⚠ THE HOLE THAT IS STILL OPEN, NAMED RATHER THAN PAPERED OVER.
 

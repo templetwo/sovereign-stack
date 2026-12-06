@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import select
 import shutil
 import socket
 import stat
@@ -110,18 +111,41 @@ def test_peer_credentials_refuse_a_missing_socket():
 
 # ── Reading the peer's environment ──────────────────────────────────────────
 
+# A child that says it is running, then holds still. See the wait below.
+_READY_THEN_SLEEP = "import sys,time;sys.stdout.write('ready\\n');sys.stdout.flush();time.sleep(30)"
+_READY_BOUND_S = 10.0
+
 
 def test_process_environ_reads_a_real_subprocess():
     """A REAL child with a REAL exported seat. Nothing is mocked here because
     the whole mechanism is 'what does the OS actually say'."""
     env = {**os.environ, ss.SEAT_ENV_VAR: SEAT}
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=env)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _READY_THEN_SLEEP],
+        env=env,
+        stdout=subprocess.PIPE,
+    )
     try:
+        # WAIT UNTIL THE CHILD IS RUNNING ITS OWN CODE before reading. Popen can
+        # return while the child is still inside exec. Measured on GitHub's
+        # Linux runner: this read came back {} in one of two jobs. The likely
+        # cause (inferred, not traced) is that on Linux the parent is released
+        # before the new program's environment is laid out, so
+        # /proc/<pid>/environ reads empty. A child that has printed a line has
+        # finished exec, so its environment is in place.
+        # Bound: _READY_BOUND_S, generous for one interpreter start on a busy
+        # machine, and there so a child that never starts fails the test
+        # instead of hanging it.
+        ready, _, _ = select.select([proc.stdout], [], [], _READY_BOUND_S)
+        assert ready and proc.stdout.readline() == b"ready\n", (
+            f"the child did not start within {_READY_BOUND_S}s"
+        )
         found = ss.process_environ(proc.pid)
         assert found.get(ss.SEAT_ENV_VAR) == SEAT
     finally:
         proc.kill()
         proc.wait()
+        proc.stdout.close()
 
 
 def test_process_environ_raises_for_a_pid_that_does_not_exist():
@@ -244,6 +268,25 @@ _HOLD_FD = (
     "s.sendall(b'x');sys.stdin.read(1)"
 )
 
+# ⚠ MACOS ONLY, AND SAID SO RATHER THAN LEFT TO FAIL. The tests marked below
+# rest on one measured macOS behaviour: LOCAL_PEERPID names the process that
+# last SENT on a Unix socket (see the note above _HOLD_FD). Linux's
+# SO_PEERCRED names the process that created or connected the socket and keeps
+# that answer for the socket's life, so a child that sends on an inherited
+# descriptor never becomes the kernel's answer there, and every one of these
+# tests would measure the test process instead of its fixture. They skip on
+# any system that is not macOS. Nothing about the bridge changes with the skip:
+# what the seat socket does on Linux is not proven by this file.
+_LAST_SENDER_IS_THE_PEER = pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason=(
+        "rests on macOS behaviour: LOCAL_PEERPID names the process that last "
+        "sent on a Unix socket; Linux SO_PEERCRED names the process that "
+        "created or connected it, fixed at that moment, so this test cannot "
+        "measure its fixture on this system"
+    ),
+)
+
 
 @contextmanager
 def peer_with_env(env: dict):
@@ -271,6 +314,7 @@ def peer_with_env(env: dict):
         ours.close()
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_the_protocol_stamps_the_verified_peer_into_the_scope():
     """The seam this whole design rests on: after connection_made, `self.app`
     is a wrapper that injects the extension, so every request on the connection
@@ -304,6 +348,7 @@ def test_the_protocol_stamps_the_verified_peer_into_the_scope():
     assert seated["pid"] == proc.pid
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_the_stamp_does_not_depend_on_the_runners_own_seat():
     """The falsifier for the fix above: the same fixture must give the same
     answer whether or not THIS process is seated. Without the subprocess
@@ -325,6 +370,7 @@ def test_the_stamp_does_not_depend_on_the_runners_own_seat():
 # ── FINDING 1: the retained connection identity ─────────────────────────────
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_the_kernel_names_the_new_sender_after_a_descriptor_handoff():
     """The measured fact the per-request fix rests on, asserted rather than
     quoted. macOS LOCAL_PEERPID re-read AFTER a child transmits reports the
@@ -358,6 +404,7 @@ def test_the_kernel_names_the_new_sender_after_a_descriptor_handoff():
     assert at_accept != after_child_sent
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_a_descriptor_handoff_is_re_attributed_to_the_process_that_sent():
     """FINDING 1, the defect itself.
 
@@ -410,6 +457,7 @@ def test_a_descriptor_handoff_is_re_attributed_to_the_process_that_sent():
     assert stamp["accept_pid"] != stamp["pid"]
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_each_request_on_one_connection_is_resolved_again():
     """The property, stated as a property: two requests on ONE connection ask
     the kernel twice. A cached answer would make the second call free, and free
@@ -441,6 +489,7 @@ def test_each_request_on_one_connection_is_resolved_again():
     assert [c["seat"] for c in captured] == [SEAT, SEAT]
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_a_peer_that_dies_mid_connection_denies_rather_than_reusing_its_seat():
     """Re-resolution failure is a DENIAL, never a fall back to the identity the
     connection used to have. The fall-back is the bug."""
@@ -455,6 +504,7 @@ def test_a_peer_that_dies_mid_connection_denies_rather_than_reusing_its_seat():
     assert "seat" not in after
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_the_walk_stops_at_the_immediate_peers_own_environment():
     """FINDING 1(b). When the immediate peer HAS a readable environment, that
     environment is authoritative and the walk never reaches the parent — even
@@ -472,6 +522,7 @@ def test_the_walk_stops_at_the_immediate_peers_own_environment():
     assert (seat, seat_pid) == (SEAT, proc.pid)
 
 
+@_LAST_SENDER_IS_THE_PEER
 def test_a_child_declaring_a_seat_its_environment_does_not_name_is_denied():
     """FINDING 1(c). A mismatch between the declared header and the nearest
     readable ancestor's seat is a DENY.
@@ -494,6 +545,113 @@ def test_a_child_declaring_a_seat_its_environment_does_not_name_is_denied():
     with pytest.raises(si.SeatDenied) as truthful:
         si.resolve_seat(stamp, SEAT, {})
     assert truthful.value.reason != "seat_mismatch"
+
+
+# ── OFF MACOS: the same three promises, the way Linux names a caller ───────
+#
+# The tests above that carry _LAST_SENDER_IS_THE_PEER skip off macOS, which
+# left Linux asserting nothing about who a seat-socket caller is. The bridge
+# does not refuse there: peer_credentials reads SO_PEERCRED and
+# process_environ reads /proc/<pid>/environ. SO_PEERCRED names the process
+# that CONNECTED, fixed at that moment, so in these tests the fixture child
+# makes the connection itself; a socketpair made here would name pytest.
+#
+# ⚠ THESE HAVE NEVER RUN ON THE MACHINE THEY WERE WRITTEN ON (a Mac, where
+# they skip). Their first real run is GitHub's Linux jobs, and whether they
+# hold is learned there.
+
+_OFF_MACOS_ONLY = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason=(
+        "written for how Linux names a Unix-socket peer (the process that "
+        "connected); on macOS the tests above cover the same promises"
+    ),
+)
+
+# Connects to the listener at argv[1], sends one byte, holds until stdin closes.
+_CONNECT_SEND_HOLD = (
+    "import socket,sys;s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);"
+    "s.connect(sys.argv[1]);s.sendall(b'x');sys.stdin.read(1)"
+)
+
+
+@contextmanager
+def peer_that_connects(env: dict):
+    """A live connection whose peer is a fresh python process with `env` at
+    exec, and which made the connection itself. Yields (accepted socket, proc).
+    Timeouts of 10s bound a child that never connects."""
+    with short_root() as root:
+        path = root / "s.sock"
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(path))
+        srv.listen(1)
+        srv.settimeout(10)
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", _CONNECT_SEND_HOLD, str(path)],
+            env=env,
+            stdin=subprocess.PIPE,
+        )
+        conn = None
+        try:
+            conn, _ = srv.accept()
+            conn.settimeout(10)
+            conn.recv(4)  # the child has connected and spoken
+            yield conn, proc
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=5)
+            if conn is not None:
+                conn.close()
+            srv.close()
+
+
+@_OFF_MACOS_ONLY
+def test_off_macos_the_verified_peer_is_what_gets_stamped():
+    """Linux only; never run on the Mac it was written on. The process that
+    connected is stamped, with its own seat and pid, and an unseated one is
+    stamped as a failure with its reason."""
+    with peer_that_connects({"PATH": "/usr/bin", ss.SEAT_ENV_VAR: SEAT}) as (sock, proc):
+        seated = _stamp_for(sock)
+    assert seated["ok"] is True
+    assert seated["seat"] == SEAT
+    assert seated["pid"] == proc.pid
+
+    with peer_that_connects({"PATH": "/usr/bin"}) as (sock, _proc):
+        unseated = _stamp_for(sock)
+    assert unseated["ok"] is False
+    assert unseated["reason"] == "no_seat_env"
+
+
+@_OFF_MACOS_ONLY
+def test_off_macos_a_declared_seat_the_environment_does_not_name_is_denied():
+    """Linux only; never run on the Mac it was written on. Declaring another
+    seat than the connecting process's environment names is a seat_mismatch
+    denial; declaring its own seat gets past that gate."""
+    with peer_that_connects({"PATH": "/usr/bin", ss.SEAT_ENV_VAR: SEAT}) as (sock, _p):
+        stamp = _stamp_for(sock)
+    with pytest.raises(si.SeatDenied) as mismatch:
+        si.resolve_seat(stamp, OTHER_SEAT, {})
+    assert mismatch.value.reason == "seat_mismatch"
+    with pytest.raises(si.SeatDenied) as truthful:
+        si.resolve_seat(stamp, SEAT, {})
+    assert truthful.value.reason != "seat_mismatch"
+
+
+@_OFF_MACOS_ONLY
+def test_off_macos_a_peer_that_dies_mid_connection_is_denied():
+    """Linux only; never run on the Mac it was written on. After the
+    connecting process has exited (and been reaped), the connection is denied
+    and its seat is not reused."""
+    with peer_that_connects({"PATH": "/usr/bin", ss.SEAT_ENV_VAR: SEAT}) as (sock, proc):
+        assert _stamp_for(sock)["seat"] == SEAT
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=5)
+        after = _stamp_for(sock)
+    assert after["ok"] is False
+    assert after["reason"] in {"no_peer_creds", "no_peer_env", "no_seat_env"}
+    assert "seat" not in after
 
 
 def test_a_stamped_failure_denies_with_its_own_reason():

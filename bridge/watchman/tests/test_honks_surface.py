@@ -6,7 +6,7 @@ error."""
 import json
 
 import watchman_sweep
-from conftest import good_reply_for, make_fake_cosmic
+from conftest import good_reply_for, make_fake_cosmic, needs_sanitizer
 
 
 def _honk(hid, level="sharp", observation="synthetic honk observation", **kw):
@@ -144,6 +144,7 @@ def test_ack_without_honk_id_does_not_poison_unacked_count(sov_root):
     )
 
 
+@needs_sanitizer
 def test_end_to_end_new_honk_reaches_the_spool(sov_root, clean_fetchers, tmp_path):
     _write_honks(sov_root, [_honk("base")])
     fake, log = make_fake_cosmic(tmp_path, good_reply_for([]))

@@ -67,6 +67,27 @@ jobs:
         run: |
           pytest tests/ --cov=sovereign_stack --cov-report=term-missing
 
+      # The Watchman tests in bridge/watchman/tests need a working sanitizer, a
+      # security control: it runs bridge/watchman/sanitize_preview.js under
+      # Node, and that script loads its redaction patterns from lib/secrets.js
+      # of the separately published t2helix plugin (which itself loads only
+      # Node's own crypto module). Without the plugin those tests skip, so here
+      # the plugin is fetched at a pinned commit, never a branch, into the
+      # runner's temporary folder, outside this checkout, so no Stack step sees
+      # an extra folder; the commit and the file are checked before use. The
+      # bridge step below sets WATCHMAN_REQUIRE_SANITIZER=1: on CI the sanitizer
+      # is tested for real, and a sanitizer that cannot run fails the run
+      # instead of skipping.
+      - name: Fetch the t2helix plugin for the Watchman's sanitizer
+        if: matrix.python-version != '3.10'
+        run: |
+          git init -q "$RUNNER_TEMP/t2helix"
+          git -C "$RUNNER_TEMP/t2helix" remote add origin https://github.com/templetwo/t2helix.git
+          git -C "$RUNNER_TEMP/t2helix" fetch -q --depth 1 origin 0b35c84d3e93a96b2dc0d1d156087de6fc6f1644
+          git -C "$RUNNER_TEMP/t2helix" checkout -q FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/t2helix" rev-parse HEAD)" = "0b35c84d3e93a96b2dc0d1d156087de6fc6f1644"
+          test -f "$RUNNER_TEMP/t2helix/lib/secrets.js"
+
       # The bridge joined this repository on 2026-12-01 (folder bridge/, its
       # history kept). Its suite has its own conftest.py, so it runs from its
       # own folder, with this checkout's src/, clients/ and bridge/ first on
@@ -76,6 +97,9 @@ jobs:
       - name: Run the bridge suite
         if: matrix.python-version != '3.10'
         working-directory: bridge
+        env:
+          T2HELIX_ROOT: ${{ runner.temp }}/t2helix
+          WATCHMAN_REQUIRE_SANITIZER: "1"
         run: |
           PYTHONPATH="$GITHUB_WORKSPACE/src:$GITHUB_WORKSPACE/clients:$GITHUB_WORKSPACE/bridge" python -m pytest -q
 

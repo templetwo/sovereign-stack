@@ -2,7 +2,9 @@
 mocked, every red-team string SYNTHETIC (invented for these tests, drawn from
 no queue and no chronicle)."""
 
+import functools
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,9 +12,132 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import sanitizer  # noqa: E402
 import watchman_sweep  # noqa: E402
 
 QUEUES = watchman_sweep.QUEUES
+
+
+# ---------------------------------------------------------------- sanitizer
+
+# THE SANITIZER IS NOT PART OF THIS REPOSITORY. sanitizer.py runs
+# sanitize_preview.js under Node, and that script loads its redaction patterns
+# from a separately installed plugin (lib/secrets.js under T2HELIX_ROOT). On a
+# machine without the plugin, or without Node, every redaction fails closed by
+# design and the Watchman reports metadata only. A test whose expected result is
+# a SANITIZED preview or a sanitized metadata block cannot pass there, and a
+# failure would say nothing about why.
+#
+# So a test that needs a working sanitizer carries @needs_sanitizer, and it
+# SKIPS, with the reason below, when the sanitizer cannot run on this machine.
+# "Can run" is decided by asking the sanitizer itself, once per test session,
+# resolving Node and T2HELIX_ROOT exactly as the tests will. It must REDACT, not
+# merely answer: the probe hands it a made-up credential-shaped assignment, in
+# both of the modes the Watchman uses (plain text for previews, --json for
+# metadata), and the made-up value must not come back in either output. A
+# plugin that is installed but inert, answering "sanitized" with the text
+# unchanged, counts as "cannot run". A failed probe is tried once more before
+# the answer is kept, so one passing glitch does not switch the 71 tests off.
+# It is never decided by looking for a folder: a folder can be present and
+# still not load. Where the sanitizer runs, the marked tests run exactly as
+# before.
+#
+# STRICT MODE. With WATCHMAN_REQUIRE_SANITIZER=1 in the environment, a
+# sanitizer that cannot run makes every marked test FAIL, with the same reason,
+# instead of skipping. The project's CI sets it (after checking out the plugin),
+# so there the sanitizer is tested for real or the run is red. Unset, or any
+# other value: skip.
+#
+# The tests of the fail-closed path (a dead or failing redactor, a timeout, an
+# unusable policy) do NOT carry the mark. They pass on every machine, plugin
+# or not, and they keep running everywhere.
+
+STRICT_ENV_VAR = "WATCHMAN_REQUIRE_SANITIZER"
+
+SANITIZER_SKIP_REASON = (
+    "the Watchman's sanitizer cannot run on this machine, so this test, which "
+    "expects a sanitized result, cannot pass here. The sanitizer runs "
+    "watchman/sanitize_preview.js under Node (WATCHMAN_NODE_BIN if set, else "
+    f"{', '.join(sanitizer.NODE_BIN_CANDIDATES)}, then node on PATH), and that "
+    "script loads its patterns from lib/secrets.js of the separately installed "
+    "t2helix plugin, in the folder named by T2HELIX_ROOT (default: a folder "
+    "named t2helix in the home folder). Install Node and the plugin, or point "
+    "T2HELIX_ROOT at it, to run this test. Without it the Watchman reports "
+    "metadata only, by design. (A sanitizer that answers but redacts nothing "
+    f"counts as not running. With {STRICT_ENV_VAR}=1 this test fails instead "
+    "of skipping.)"
+)
+
+# MADE UP for the probe: no credential, no real system, never used anywhere.
+# The shape is an assignment of a short value with no known token prefix, which
+# the Watchman's own token pre-pass (mask_token_shaped) leaves alone, so only
+# the plugin's redaction can remove it. That is the point: a value the
+# pre-pass masked would vanish even with an inert plugin and prove nothing.
+# Assembled at run time so this file carries no credential-shaped literal.
+_PROBE_VALUE = "made-up-probe-" + "000333"
+_PROBE_TEXT = "watchman suite probe: api_key = " + '"' + _PROBE_VALUE + '"'
+
+# Longer than the sanitizer's own timeout, so a machine that is merely slow
+# when the session starts is not read as a machine without a sanitizer.
+_PROBE_TIMEOUT_S = 10.0
+
+# One failed probe is tried once more before the answer is kept for the
+# session: a single passing glitch (a slow first Node start) must not switch
+# the marked tests off for a whole run.
+_PROBE_ATTEMPTS = 2
+
+
+def _probe_once() -> bool:
+    """One probe: both modes must answer "sanitized" AND remove the value."""
+    if _PROBE_VALUE not in sanitizer.mask_token_shaped(_PROBE_TEXT):
+        # The pre-pass would hide the value from the plugin, so this probe
+        # could not tell a working plugin from an inert one. Never read that
+        # as working.
+        return False
+    text, state = sanitizer.run_redactor(_PROBE_TEXT, timeout=_PROBE_TIMEOUT_S)
+    if state != "sanitized" or text is None or _PROBE_VALUE in text:
+        return False
+    values, state = sanitizer.run_redactor_batch([_PROBE_TEXT], timeout=_PROBE_TIMEOUT_S)
+    return (
+        state == "sanitized" and values is not None and not any(_PROBE_VALUE in v for v in values)
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def sanitizer_can_run() -> bool:
+    """Ask the sanitizer itself, once per session, whether it can redact."""
+    return any(_probe_once() for _ in range(_PROBE_ATTEMPTS))
+
+
+def _strict() -> bool:
+    return os.environ.get(STRICT_ENV_VAR) == "1"
+
+
+@pytest.fixture
+def _requires_a_working_sanitizer():
+    # In strict mode this fixture lets the test through to its call phase,
+    # where pytest_runtest_call below fails it, so it is reported as FAILED
+    # rather than as an error in setup.
+    if not sanitizer_can_run() and not _strict():
+        pytest.skip(SANITIZER_SKIP_REASON)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    """Strict mode: a marked test fails, before its body runs, where the
+    sanitizer cannot run."""
+    if (
+        "_requires_a_working_sanitizer" in getattr(item, "fixturenames", ())
+        and _strict()
+        and not sanitizer_can_run()
+    ):
+        pytest.fail(SANITIZER_SKIP_REASON, pytrace=False)
+
+
+# The mark the tests carry. A usefixtures mark rather than a custom one: pytest
+# knows it without registration, and the skip happens at setup, before the
+# fixtures the test names in its own arguments are built.
+needs_sanitizer = pytest.mark.usefixtures("_requires_a_working_sanitizer")
 
 
 @pytest.fixture(autouse=True)

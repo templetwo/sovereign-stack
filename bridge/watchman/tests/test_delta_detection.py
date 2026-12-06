@@ -10,6 +10,7 @@ from conftest import (
     good_reply_for,
     invocations,
     make_fake_cosmic,
+    needs_sanitizer,
     write_handoff,
     write_proposal,
 )
@@ -21,6 +22,7 @@ def sweep(sov_root, clean_fetchers, cosmic_bin, **kw):
     )
 
 
+@needs_sanitizer
 def test_new_file_is_a_delta_and_wakes_grok(sov_root, clean_fetchers, tmp_path):
     write_proposal(sov_root, "grok_bridge", "prop_new.json")
     ref = "grok_bridge/pending_writes/prop_new.json"
@@ -35,6 +37,7 @@ def test_new_file_is_a_delta_and_wakes_grok(sov_root, clean_fetchers, tmp_path):
     assert items[ref]["tool"] == "propose_insight"
 
 
+@needs_sanitizer
 def test_no_change_means_no_cosmic_and_no_spool(sov_root, clean_fetchers, tmp_path):
     write_proposal(sov_root, "grok_bridge", "prop_a.json")
     fake, log = make_fake_cosmic(
@@ -58,6 +61,7 @@ def test_no_change_means_no_cosmic_and_no_spool(sov_root, clean_fetchers, tmp_pa
     assert state["sweeps"] == 2
 
 
+@needs_sanitizer
 def test_changed_file_is_a_delta(sov_root, clean_fetchers, tmp_path):
     p = write_proposal(sov_root, "openai_bridge", "prop_b.json")
     ref = "openai_bridge/pending_writes/prop_b.json"
@@ -74,6 +78,7 @@ def test_changed_file_is_a_delta(sov_root, clean_fetchers, tmp_path):
     assert items[ref]["change"] == "changed"
 
 
+@needs_sanitizer
 def test_heartbeat_commit_mismatch_alerts_once_per_pair(sov_root, tmp_path):
     fetchers = {
         "heartbeat_fetch": lambda: {"source_commit": "def5678"},
@@ -106,6 +111,7 @@ def test_heartbeat_short_long_prefix_is_not_a_mismatch(sov_root, tmp_path):
     assert env is None
 
 
+@needs_sanitizer
 def test_handoff_unreceived_count_change_is_a_delta(sov_root, clean_fetchers, tmp_path):
     write_handoff(sov_root, "h1.json", consumed_at=None)
     write_handoff(sov_root, "h2.json", consumed_at="2026-08-01T00:00:00Z")
@@ -128,6 +134,7 @@ def test_handoff_unreceived_count_change_is_a_delta(sov_root, clean_fetchers, tm
     assert item["detail"]["previous"] == 1
 
 
+@needs_sanitizer
 def test_comms_unread_message_is_a_delta(sov_root, tmp_path):
     fetchers = {
         "heartbeat_fetch": lambda: {"source_commit": "abc1234"},
@@ -155,6 +162,7 @@ def test_comms_unread_message_is_a_delta(sov_root, tmp_path):
     assert "synthetic whisper" in item["preview"]
 
 
+@needs_sanitizer
 def test_comms_read_at_limit_is_flagged_possibly_partial(
     sov_root, tmp_path, monkeypatch
 ):

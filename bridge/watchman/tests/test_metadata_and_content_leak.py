@@ -17,7 +17,7 @@ import json
 import pytest
 
 import watchman_sweep
-from conftest import all_persisted_text, dead_script, write_proposal
+from conftest import all_persisted_text, dead_script, needs_sanitizer, write_proposal
 
 # Assembled at runtime: a literal credential-shaped string in a source file is
 # the shape the t2helix Bash gate correctly PAUSEs on.
@@ -61,6 +61,7 @@ def prompt_text(sov_root):
 # ============================================ finding 1: unsanitized metadata
 
 
+@needs_sanitizer
 def test_secret_in_declared_domain_never_reaches_a_persisted_byte(
     sov_root, clean_fetchers
 ):
@@ -90,6 +91,7 @@ def test_secret_in_declared_domain_never_reaches_a_persisted_byte(
     assert SYNTH_KEY not in prompt_text(sov_root)
 
 
+@needs_sanitizer
 def test_secret_in_comms_sender_never_reaches_a_persisted_byte(
     sov_root, clean_fetchers
 ):
@@ -114,6 +116,7 @@ def test_secret_in_comms_sender_never_reaches_a_persisted_byte(
     assert SYNTH_KEY not in all_persisted_text(sov_root, env)
 
 
+@needs_sanitizer
 def test_secret_in_filename_is_redacted_in_the_travelling_metadata(
     sov_root, clean_fetchers
 ):
@@ -133,6 +136,7 @@ def test_secret_in_filename_is_redacted_in_the_travelling_metadata(
     assert SYNTH_KEY not in prompt_text(sov_root)
 
 
+@needs_sanitizer
 def test_metadata_fields_are_length_capped_with_an_explicit_marker(
     sov_root, clean_fetchers
 ):
@@ -221,6 +225,7 @@ def test_a_single_field_the_redactor_blanks_becomes_the_field_token(tmp_path):
 # ======================================= finding 2: the denylist CONTENT leg
 
 
+@needs_sanitizer
 def test_biomed_content_declared_general_is_withheld(sov_root, clean_fetchers):
     """The denylist gated DECLARATIONS, not content: a body is previewed in
     full whenever its sensitivity is not self-declared in metadata."""
@@ -239,6 +244,7 @@ def test_biomed_content_declared_general_is_withheld(sov_root, clean_fetchers):
     assert env["counts"]["items_metadata_only"]["content-flagged"] == 1
 
 
+@needs_sanitizer
 def test_consent_assertion_shaped_as_an_ordinary_insight_is_withheld(
     sov_root, clean_fetchers
 ):
@@ -302,6 +308,7 @@ def test_halt_file_body_is_not_previewed_wholesale(sov_root, clean_fetchers):
     assert "SYNTHETIC-CONSENT-CANARY" not in all_persisted_text(sov_root, env)
 
 
+@needs_sanitizer
 def test_nested_arguments_list_no_longer_bypasses_the_gate(sov_root, clean_fetchers):
     """`arguments` as a LIST leaves declared_domain None even though the JSON
     declares 'biomedical', and the body falls back to the RAW JSON text."""
@@ -341,6 +348,7 @@ def test_homoglyph_cannot_walk_past_the_protected_floor(sov_root, clean_fetchers
     assert "SYNTHETIC-CONSENT-CANARY" not in all_persisted_text(sov_root, env)
 
 
+@needs_sanitizer
 def test_homoglyph_in_a_body_term_is_also_folded(sov_root, clean_fetchers):
     """Folding is applied to the content leg too, not just to metadata."""
     body = "Routine note about a plаsmid vector, synthetic."  # Cyrillic 'а'
@@ -359,6 +367,7 @@ def test_homoglyph_in_a_body_term_is_also_folded(sov_root, clean_fetchers):
         pytest.param(SYNTH_B64_URLSAFE, id="urlsafe-alphabet"),
     ],
 )
+@needs_sanitizer
 def test_base64_runs_are_masked_before_truncation(sov_root, clean_fetchers, blob):
     """Watchman-side mitigation of an UPSTREAM t2helix limit: no pattern in
     lib/secrets.js decodes base64, and the watchman's exposure differs in kind
@@ -382,6 +391,7 @@ def test_base64_runs_are_masked_before_truncation(sov_root, clean_fetchers, blob
     assert blob not in all_persisted_text(sov_root, env)
 
 
+@needs_sanitizer
 def test_a_pure_alnum_base64_run_is_claimed_by_the_token_pre_pass(
     sov_root, clean_fetchers
 ):
@@ -407,6 +417,7 @@ def test_a_pure_alnum_base64_run_is_claimed_by_the_token_pre_pass(
 # ============================================== finding 7: whitespace preview
 
 
+@needs_sanitizer
 def test_whitespace_only_body_is_not_counted_as_previewed(sov_root, clean_fetchers):
     """A count of 'previewed' items must not include items where nothing was
     inspected."""
@@ -422,6 +433,7 @@ def test_whitespace_only_body_is_not_counted_as_previewed(sov_root, clean_fetche
 # ========================================= finding 8: silent preview truncation
 
 
+@needs_sanitizer
 def test_long_preview_states_that_it_was_cut(sov_root, clean_fetchers):
     """Nothing told Grok whether it was reading a complete body or the first
     600 chars of a 50MB one — the same silent-partial shape the build already
@@ -435,6 +447,7 @@ def test_long_preview_states_that_it_was_cut(sov_root, clean_fetchers):
     assert item["body_bytes"] == len(body.encode("utf-8"))
 
 
+@needs_sanitizer
 def test_short_preview_carries_no_truncation_marker(sov_root, clean_fetchers):
     write_proposal(
         sov_root, "grok_bridge", "short.json", content="synthetic short body"

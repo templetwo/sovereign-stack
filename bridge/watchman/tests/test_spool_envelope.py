@@ -11,6 +11,7 @@ from conftest import (
     good_reply_for,
     invocations,
     make_fake_cosmic,
+    needs_sanitizer,
     write_proposal,
 )
 
@@ -21,6 +22,7 @@ def read_spool(sov_root, *, dry_run=False):
     return [json.loads(line) for line in p.read_text().splitlines()]
 
 
+@needs_sanitizer
 def test_surface_error_is_reported_not_omitted(sov_root, clean_fetchers, tmp_path):
     # Kill one surface: handoffs becomes a file, not a directory.
     shutil.rmtree(sov_root / "handoffs")
@@ -48,6 +50,7 @@ def test_surface_error_is_reported_not_omitted(sov_root, clean_fetchers, tmp_pat
     assert "surface could not be read" in latest
 
 
+@needs_sanitizer
 def test_bridge_down_is_reported_per_surface(sov_root, tmp_path):
     def boom():
         raise ConnectionError("synthetic: bridge unreachable")
@@ -69,6 +72,7 @@ def test_bridge_down_is_reported_per_surface(sov_root, tmp_path):
     assert env["grok_invoked"] is False
 
 
+@needs_sanitizer
 def test_grok_reply_round_trip_lands_in_spool(sov_root, clean_fetchers, tmp_path):
     write_proposal(sov_root, "grok_bridge", "prop_rt.json")
     ref = "grok_bridge/pending_writes/prop_rt.json"
@@ -92,6 +96,7 @@ def test_grok_reply_round_trip_lands_in_spool(sov_root, clean_fetchers, tmp_path
     assert "grok_invoked: True" in latest
 
 
+@needs_sanitizer
 def test_malformed_grok_reply_is_quarantined(sov_root, clean_fetchers, tmp_path):
     write_proposal(sov_root, "grok_bridge", "prop_bad.json")
     raw = "Everything looks nominal, captain. No JSON for you."
@@ -124,6 +129,7 @@ def test_parse_tolerates_banner_and_fences():
     assert parsed["observation"]["summary"] == "s"
 
 
+@needs_sanitizer
 def test_urgent_reply_raises_the_ceiling(sov_root, clean_fetchers, tmp_path, monkeypatch):
     # His values, as his own owner.json carries them: the text names him
     # through the owner reader since the owner-everywhere build (2026-12-01).
@@ -166,6 +172,7 @@ def test_urgent_reply_raises_the_ceiling(sov_root, clean_fetchers, tmp_path, mon
     assert "never" in latest and "texts Anthony" in latest
 
 
+@needs_sanitizer
 def test_dry_run_never_invokes_cosmic_and_saves_prompt(
     sov_root, clean_fetchers, tmp_path
 ):
