@@ -175,9 +175,38 @@ class _SubstrateOps:
             self._retry = lambda pid, by: retry_pending_write(ctx, pid, actor=by)
             self._pending_dir_at_use = lambda: ctx.pending_writes_dir
 
+        elif source == "gemini":
+            # The Gemini door (2026-12-07): bridge_core path, exactly as grok.
+            # Importing gemini_bridge registers its BridgeContext.
+            import gemini_bridge  # noqa: F401  (registers BridgeContext)
+
+            from bridge_core import (
+                approve_pending_write,
+                commit_pending_write,
+                get_context,
+                list_pending_writes,
+                needs_revision_pending_write,
+                read_audit_trail,
+                reject_pending_write,
+                retry_pending_write,
+                verify_chain,
+            )
+            ctx = get_context("gemini-google")
+            self._approve = lambda pid, by: approve_pending_write(ctx, pid, approved_by=by)
+            self._reject = lambda pid, reason, by, revoke=False: reject_pending_write(
+                ctx, pid, reason=reason, rejected_by=by, revoke_approval=revoke
+            )
+            self._needs_revision = lambda pid, notes, by: needs_revision_pending_write(ctx, pid, notes=notes, actor=by)
+            self._commit = lambda pid, live, by: commit_pending_write(ctx, pid, live=live, committed_by=by)
+            self._list = lambda status: list_pending_writes(ctx, status=status)
+            self._read_audit = lambda pid: read_audit_trail(ctx, proposal_id=pid)
+            self._verify = lambda: verify_chain(ctx)
+            self._retry = lambda pid, by: retry_pending_write(ctx, pid, actor=by)
+            self._pending_dir_at_use = lambda: ctx.pending_writes_dir
+
         else:
             raise click.ClickException(
-                f"Unknown --source '{source}'. Known: openai, grok"
+                f"Unknown --source '{source}'. Known: openai, grok, gemini"
             )
 
     @property
@@ -200,7 +229,7 @@ class _SubstrateOps:
 @click.option(
     "--source",
     default="openai",
-    type=click.Choice(["openai", "grok"]),
+    type=click.Choice(["openai", "grok", "gemini"]),
     help="Which bridge substrate to operate on (default: openai for backward compat)",
 )
 @click.pass_context

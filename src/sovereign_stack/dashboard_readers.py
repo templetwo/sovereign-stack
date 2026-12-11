@@ -1006,8 +1006,12 @@ def _guardian_probe() -> tuple[list[str], dict[str, bool], int]:
     idea of "healthy" drift from the guardian's.
     """
     _refuse_external_probe("lsof/pgrep guardian probe")
+    # "+c 0" asks lsof for the FULL command name. Its default cuts the name to
+    # 9 characters ("ExampleVPN" for a process named ExampleVPNExtension), which made the
+    # warning unreadable. Expected-list matching is by exact name; every name
+    # on the list today is 9 characters or fewer, so full names still match.
     listener = subprocess.run(
-        [_resolve_tool("lsof"), "-iTCP", "-sTCP:LISTEN", "-n", "-P"],
+        [_resolve_tool("lsof"), "-iTCP", "-sTCP:LISTEN", "-n", "-P", "+c", "0"],
         capture_output=True,
         text=True,
         timeout=GUARDIAN_TIMEOUT_SECONDS,

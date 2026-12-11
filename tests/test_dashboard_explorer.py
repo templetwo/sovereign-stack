@@ -218,6 +218,19 @@ class TestSwitch:
         assert body["error"] == "not enabled"
         assert body["switch"] == dashboard_explorer.SWITCH_ENV
 
+    def test_off_the_readers_static_files_still_load_for_console_v3(self, served):
+        """Console V3 (S5): the observatory loads the reader from /static/, so
+        that with the switch off it can say so. With the switch off the real
+        console still serves both files, and the API still answers 404 "not
+        enabled", which is the one answer the reader reads as "switched off"."""
+        for name, kind in (("explorer.js", b"javascript"), ("explorer.css", b"text/css")):
+            status, h, body = _req(served, "/static/" + name)
+            assert status == 200, name
+            assert kind in h["content-type"].encode() and body
+        status, _h, body = _req(served, "/explorer/api/list")
+        assert status == 404
+        assert json.loads(body)["error"] == "not enabled"
+
     def test_off_index_is_the_console_page_byte_for_byte(self, served):
         """Switch off: / and /index.html are exactly the console's own file,
         with no trace of the explorer (not even a comment)."""

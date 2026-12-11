@@ -45,8 +45,13 @@
     6 latency red     - "your call"                                -> 2x rolling median kept
   Layer A (v4 controls the README never named) was never in question. Merge remains his gate.
 -->
+<!-- Console V3: the layout choice (classic cockpit or observatory) is set on
+     <html data-layout> by layout.js BEFORE the styles apply, so the page never
+     paints the other layout first. The default is one constant in layout.js. -->
+<script src="/static/layout.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/vendor/xterm.css">
+<link rel="stylesheet" href="/static/observatory.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -63,7 +68,7 @@
         <span class="brand-mark" aria-hidden="true">†⟡†</span>
         <div>
           <div class="brand-title">Sovereign Stack</div>
-          <div class="brand-sub">OPERATIONS CONSOLE · V2</div>
+          <div class="brand-sub">OPERATIONS CONSOLE · V3</div>
         </div>
       </div>
 
@@ -73,6 +78,10 @@
         <span class="status-div"></span>
         <span class="status-uptext" id="status-uptext">—/— UP</span>
       </div>
+
+      <!-- Console V3 (observatory only): the urgent count, open halts plus open
+           honk signals from the signal ledger, shown only when both are measured. -->
+      <span class="obs-only obs-urgent" id="obs-urgent" role="status" aria-live="polite" hidden></span>
 
       <svg class="ecg" id="ecg" viewBox="0 0 160 26" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
         <g class="ecg-group" id="ecg-group">
@@ -154,6 +163,29 @@
 
     <main class="cockpit" id="cockpit">
 
+      <!-- ── Console V3 (observatory only): the views. The classic layout never
+           draws these; observatory.js shows the chosen view and moves the
+           other panels (never the HQ panel) into the view that holds them. ── -->
+      <nav class="obs-only obs-rail" id="obs-rail" aria-label="Console views">
+        <div class="obs-rail-title" aria-hidden="true">Views</div>
+        <button type="button" class="obs-nav" data-view="overview" aria-current="page"><span class="obs-nav-mark" aria-hidden="true">◈</span>Overview</button>
+        <button type="button" class="obs-nav" data-view="mesh"><span class="obs-nav-mark" aria-hidden="true">⌘</span>Mesh</button>
+        <button type="button" class="obs-nav" data-view="governance"><span class="obs-nav-mark" aria-hidden="true">⚖</span>Governance</button>
+        <button type="button" class="obs-nav" data-view="record"><span class="obs-nav-mark" aria-hidden="true">❦</span>Chronicle</button>
+        <button type="button" class="obs-nav" data-view="system"><span class="obs-nav-mark" aria-hidden="true">⚙</span>System</button>
+        <div class="obs-rail-foot">
+          <div class="obs-motion" role="radiogroup" aria-labelledby="obs-motion-label">
+            <span class="obs-motion-label" id="obs-motion-label">Motion</span>
+            <button type="button" role="radio" data-motion-set="live" aria-checked="false">Live</button>
+            <button type="button" role="radio" data-motion-set="calm" aria-checked="true">Calm</button>
+            <button type="button" role="radio" data-motion-set="reduced" aria-checked="false">Reduced</button>
+          </div>
+          <p class="obs-motion-note" id="obs-motion-note" hidden>This system asks for reduced motion, so nothing moves.</p>
+          <button type="button" class="obs-rail-switch" data-layout-set="classic"
+                  aria-label="Switch to the classic cockpit layout">⇄ classic cockpit</button>
+        </div>
+      </nav>
+
       <!-- ── Column A: SERVICES · GUARDIAN · SELF-MODEL MIRROR ── -->
       <div class="cockpit-col col-a">
         <!-- WHAT IS RUNNING (version 2 console, 2026-12-02): the commit the
@@ -209,6 +241,23 @@
            at one line per event. Both scroll inside; the column does not. -->
       <div class="cockpit-col col-center">
 
+        <!-- Console V3 S7 (observatory, 900 px wide and under): the terminal is
+             not drawn there, and this line takes its place. It repeats the HQ
+             status the header already shows (#stat-hq-main, #stat-hq-sub;
+             observatory.js mirrors them), so it shows nothing new. -->
+        <div class="obs-only obs-hq-line" id="obs-hq-line" role="group" aria-labelledby="obs-h-hqline">
+          <div class="obs-hq-line-head">
+            <span class="obs-hq-line-title" id="obs-h-hqline">HQ</span>
+            <span class="obs-hq-line-note">the terminal is shown, and HQ is started, in a window wider than 900 px or in the classic cockpit</span>
+          </div>
+          <p class="obs-hq-line-main" id="obs-hq-line-main">—</p>
+          <p class="obs-hq-line-sub" id="obs-hq-line-sub">—</p>
+          <!-- Console V3 fix pass (review round 1, F1): shown by app.js hqStart
+               when a start was asked here (the launcher's /?start=hq) and was
+               not sent, because a terminal that is not drawn has no size. -->
+          <p class="obs-hq-line-held" id="obs-hq-start-held" role="status" hidden>HQ was not started from this window: its terminal is not drawn here, so it has no size to start at. Widen the window past 900 px, or switch to the classic cockpit, and start HQ there.</p>
+        </div>
+
         <!-- HQ PANEL (cockpit Phase 2, 2026-10-09): the real HQ seat, a pty on the
              Studio, reachable only on this machine behind the §2a substrate. No stop
              control: HQ closes its own session. Focus (button or Ctrl+Shift+F, caught
@@ -259,6 +308,30 @@
         </ol>
       </section>
 
+      </div>
+
+      <!-- Console V3 (observatory only): the views other than Overview. -->
+      <div class="obs-only obs-views" id="obs-views">
+        <section class="obs-view" data-view="mesh" aria-labelledby="obs-h-mesh">
+          <div class="obs-view-head"><h2 class="obs-view-title" id="obs-h-mesh">Mesh</h2>
+            <span class="obs-view-note">services and registered seats, as the payload has them; nothing is inferred</span></div>
+          <div class="obs-view-body" id="obs-view-mesh"></div>
+        </section>
+        <section class="obs-view" data-view="governance" aria-labelledby="obs-h-gov">
+          <div class="obs-view-head"><h2 class="obs-view-title" id="obs-h-gov">Governance</h2>
+            <span class="obs-view-note">read only: queues and standing policies</span></div>
+          <div class="obs-view-body" id="obs-view-governance"></div>
+        </section>
+        <section class="obs-view" data-view="record" aria-labelledby="obs-h-rec">
+          <div class="obs-view-head"><h2 class="obs-view-title" id="obs-h-rec">Chronicle</h2>
+            <span class="obs-view-note">the chronicle, threads, spiral and lineage</span></div>
+          <div class="obs-view-body" id="obs-view-record"></div>
+        </section>
+        <section class="obs-view" data-view="system" aria-labelledby="obs-h-sys">
+          <div class="obs-view-head"><h2 class="obs-view-title" id="obs-h-sys">System</h2>
+            <span class="obs-view-note">services, latency, guardian, watchman, arrival gate</span></div>
+          <div class="obs-view-body" id="obs-view-system"></div>
+        </section>
       </div>
 
       <!-- ── Column C: SPIRAL · CHRONICLE · OPEN THREADS ── -->
@@ -406,11 +479,39 @@
         <!-- The HQ panel moved to the center column (cockpit layout, 2026-10-10). -->
       </div>
 
+      <!-- Console V3 (observatory only): the right rail on every view. NEEDS A
+           LOOK and WHAT IS RUNNING are moved in here by observatory.js; the
+           governance summary below is drawn from snapshot.governance. -->
+      <aside class="obs-only obs-right" id="obs-right" aria-label="Needs a look, what is running, governance">
+        <div class="obs-right-body" id="obs-right-body"></div>
+        <section class="panel obs-gov-summary" id="obs-gov-summary" aria-labelledby="obs-h-govsum">
+          <div class="panel-head">
+            <span class="panel-title" id="obs-h-govsum">GOVERNANCE</span>
+            <span class="panel-note" id="obs-gov-note">—</span>
+          </div>
+          <div class="obs-gov-body" id="obs-gov-body">
+            <div class="panel-empty">Reading proposal queues and policies…</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Console V3 S7: the bottom tab bar, drawn only in the observatory at
+           900 px wide and under (the Stack iPhone app's tab bar). The same five
+           views as the rail; choosing one changes only the view. -->
+      <nav class="obs-only obs-tabbar" id="obs-tabbar" aria-label="Console views">
+        <button type="button" class="obs-tab" data-view="overview" aria-current="page"><span class="obs-tab-mark" aria-hidden="true">◈</span><span class="obs-tab-label">Overview</span></button>
+        <button type="button" class="obs-tab" data-view="mesh"><span class="obs-tab-mark" aria-hidden="true">⌘</span><span class="obs-tab-label">Mesh</span></button>
+        <button type="button" class="obs-tab" data-view="governance"><span class="obs-tab-mark" aria-hidden="true">⚖</span><span class="obs-tab-label">Govern</span></button>
+        <button type="button" class="obs-tab" data-view="record"><span class="obs-tab-mark" aria-hidden="true">❦</span><span class="obs-tab-label">Chronicle</span></button>
+        <button type="button" class="obs-tab" data-view="system"><span class="obs-tab-mark" aria-hidden="true">⚙</span><span class="obs-tab-label">System</span></button>
+      </nav>
+
     </main>
 
     <footer class="footer">
       <span id="poll-status">initializing…</span>
-      <span>†⟡† the stack continues to breathe</span>
+      <span>†⟡† the stack continues to breathe<button type="button" class="layout-switch" id="layout-switch"
+            data-layout-set="observatory" aria-label="Switch to the observatory layout">⇄ observatory</button></span>
     </footer>
 
   </div>
@@ -418,5 +519,6 @@
 <script src="/static/vendor/xterm.js"></script>
 <script src="/static/vendor/addon-fit.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/observatory.js"></script>
 </body>
 </html>

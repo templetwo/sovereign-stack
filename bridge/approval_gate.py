@@ -39,6 +39,7 @@ two pending-caps are already disjoint regardless of file layout.
 
 from __future__ import annotations
 
+import os
 import secrets
 import sqlite3
 import time
@@ -318,6 +319,38 @@ def get_approval(aid: str) -> dict | None:
         return dict(row) if row else None
 
 
+# Which door an approval is for, read from the audience the SSE stored with the
+# request (the Gemini door build, 2026-12-07). The Claude
+# connector's texts are unchanged: any audience that is not the Gemini door's
+# MCP endpoint keeps the words "Claude connector" exactly as before.
+GEMINI_DOOR_LABEL = "Gemini door"
+CLAUDE_CONNECTOR_LABEL = "Claude connector"
+
+
+def gemini_door_audience() -> str:
+    """The Gemini door's own address, as the door itself builds it
+    (clients/gemini_bridge/oauth.py: CANONICAL_RESOURCE = GEMINI_BRIDGE_ISSUER
+    + "/mcp", with the same environment name and default). Read at call time.
+    If the door's issuer is ever set in the SSE's environment, the bridge's
+    environment must carry the same value, or the label falls back to the
+    Claude wording."""
+    issuer = os.environ.get("GEMINI_BRIDGE_ISSUER", "https://stack.templetwo.com/gemini")
+    return f"{issuer}/mcp"
+
+
+def door_label(audience: str | None) -> str:
+    """"Gemini door" only when the stored audience IS the Gemini door's own
+    address (round 1 of the review, F11: a path ending /gemini/mcp on any host
+    used to match). One trailing slash is ignored, as before. Anything else,
+    including an audience that is not a string, keeps the Claude wording."""
+    if not isinstance(audience, str):
+        return CLAUDE_CONNECTOR_LABEL
+    own = gemini_door_audience()
+    if audience == own or audience == own + "/":
+        return GEMINI_DOOR_LABEL
+    return CLAUDE_CONNECTOR_LABEL
+
+
 def build_approval_ntfy_message(req: dict, base_url: str) -> dict:
     """ntfy publish payload — same SHAPE as arrival's build_ntfy_message
     (topic/title/message/priority/tags/actions with `view` buttons opening
@@ -338,11 +371,12 @@ def build_approval_ntfy_message(req: dict, base_url: str) -> dict:
     except Exception:
         redirect_host = redirect_uri
 
+    label = door_label(req.get("audience"))
     return {
         "topic": ag._env("NTFY_TOPIC"),
-        "title": f"Approve Claude connector · {req['code']} · client {req.get('client_id') or '?'} → {redirect_host}",
+        "title": f"Approve {label} · {req['code']} · client {req.get('client_id') or '?'} → {redirect_host}",
         "message": (
-            f"{req.get('summary') or 'Claude connector authorize request'}\n"
+            f"{req.get('summary') or f'{label} authorize request'}\n"
             f"client: {req.get('client_id') or '?'}\n"
             f"redirect: {redirect_uri}\n"
             f"audience: {req.get('audience') or '?'}\n"
@@ -367,7 +401,7 @@ def build_approval_ntfy_message(req: dict, base_url: str) -> dict:
 CONFIRM_PAGE = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Door That Asks</title></head>
 <body style="font-family:-apple-system,sans-serif;max-width:26em;margin:3em auto;text-align:center">
-<h2>Approve Claude connector</h2>
+<h2>Approve {door_label}</h2>
 <p style="font-size:1.6em;letter-spacing:.05em"><b>{code}</b></p>
 <p>client <b>{client_id}</b><br>&rarr; {redirect_uri}<br>audience {audience}</p>
 <p>Match this code against the one shown on the waiting page before deciding.</p>

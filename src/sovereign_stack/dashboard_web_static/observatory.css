@@ -1,0 +1,1044 @@
+/* Console V3, "the observatory": the second layout of the operations console.
+ *
+ * Everything that draws the observatory is scoped under
+ * :root[data-layout="observatory"], set by layout.js before the page paints.
+ * With the classic layout chosen, no rule in this file matches anything except
+ * the small layout switch in the footer (section 1), so the classic cockpit is
+ * the classic cockpit.
+ *
+ * Why a separate file: style.css's version 2 tail must carry no motion (a test
+ * holds it to that), and the classic layout must stay a faithful way back.
+ *
+ * Offline, as the rest of the console: no external URL, font or import.
+ */
+
+/* ── 1. The layout switch (both layouts) ───────────────────────────────────
+   In the classic layout the switch sits inside the footer's right-hand span but
+   is positioned absolutely, in the footer's bottom padding: it is out of the
+   text flow, so the span keeps its width, the footer keeps its height and line
+   wrapping at every width, and nothing above it moves. (Measured: inline, it
+   made the footer wrap one more line at 768 px.) The footer gains only
+   `position: relative`, which moves nothing. */
+.footer { position: relative; }
+.layout-switch {
+  position: absolute;
+  right: var(--sp-6, 24px);
+  bottom: 0;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 10px;
+  line-height: 12px;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.layout-switch:hover { color: var(--text-dim); }
+.layout-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* Elements that only the observatory draws are never drawn in the classic
+   layout, whatever other rule might match them. */
+:root:not([data-layout="observatory"]) .obs-only { display: none !important; }
+
+/* ══ 2. The observatory's palette: the Stack's iPhone app ══════════════════
+   The owner's ruling of 2026-12-08 (a design note of the build
+   lane): the observatory takes the Stack iPhone app's design language. The
+   tokens below are the app's own (taken from the iPhone
+   app's design source), by the app's names, each with its dark
+   and its light value. They replace the design record's suggested palette,
+   as that note says.
+
+   They are poured into the console's OWN tokens, so every existing panel
+   takes them without a rule of its own changing. Meanings (HQ's alignment
+   note): mint = reachable, healthy, observed; gold = needs a look, waiting,
+   stale; purple = navigation; blue = handoffs and comms. The app has no red;
+   an operations console needs one colour for a CONFIRMED fault, so `--fault`
+   is kept for that alone (dark: the design's #F08189; light: #B0303A, chosen
+   here for 4.5:1 on every light surface). Unknown is `--muted`, never mint,
+   gold or red, and always with its word.
+
+   CONTRAST, computed by tests/test_console_v3_observatory.py (WCAG, 4.5:1 for
+   small text) and reported in the build log:
+   * the app's `--faint` fails on every surface in both themes (3.35 to 4.23),
+     so it is never a text colour here; the console's faint and ghost text
+     tiers take `--muted` instead;
+   * on the LIGHT theme, muted, mint, gold, blue and purple fail on the app's
+     `--raised` (4.26 to 4.52). So in light the console's raised and inset
+     surfaces (rows inside a card) are `--ground`, where all of them pass;
+     the app's light raised value is kept for hover, where the text turns to
+     `--text` (11.97:1). */
+:root[data-layout="observatory"]:not([data-theme="light"]) {
+  --ground: #191b1b;
+  --surface: #222525;
+  --raised: #2b2e2e;
+  --line: #353939;
+  --text: #f4f4ef;
+  --muted: #a4aaa6;
+  --faint: #797f7b;
+  --mint: #a5dfc3;
+  --mint-bg: #243a31;
+  --gold: #e9bf77;
+  --gold-bg: #3a3225;
+  --blue: #a9c5e5;
+  --purple: #c7b8e8;
+  --button: #f0f1eb;
+  --button-text: #202522;
+  --fault: #f08189;
+  --fault-bg: #3a2729;
+  --mint-rgb: 165, 223, 195;
+  --muted-rgb: 164, 170, 166;
+  --gold-rgb: 233, 191, 119;
+  --fault-rgb: 240, 129, 137;
+  --purple-rgb: 199, 184, 232;
+  --row: var(--raised);
+}
+:root[data-layout="observatory"][data-theme="light"] {
+  --ground: #fbfbf7;
+  --surface: #f0f1eb;
+  --raised: #e7e9e2;
+  --line: #dddfd7;
+  --text: #242a25;
+  --muted: #666f66;
+  --faint: #747d73;
+  --mint: #257654;
+  --mint-bg: #e3efe6;
+  --gold: #8b611e;
+  --gold-bg: #f5ecd9;
+  --blue: #406c99;
+  --purple: #7a5f9d;
+  --button: #26382c;
+  --button-text: #ffffff;
+  --fault: #b0303a;
+  --fault-bg: #f6e3e3;
+  --mint-rgb: 37, 118, 84;
+  --muted-rgb: 102, 111, 102;
+  --gold-rgb: 139, 97, 30;
+  --fault-rgb: 176, 48, 58;
+  --purple-rgb: 122, 95, 157;
+  --row: var(--ground);
+}
+/* The console's tokens, from the app's, in both themes. The same block is
+   applied again on a panel marked last known (§12, a failed poll), so every
+   token below is recomputed there from that panel's neutral app tokens. */
+:root[data-layout="observatory"],
+:root[data-layout="observatory"] .obs-last-known {
+  --obs-violet: var(--purple);
+  --bg: var(--ground);
+  --bg-grad: linear-gradient(var(--ground), var(--ground));
+  --bg-card: var(--surface);
+  --bg-raised: var(--row);
+  --bg-inset: var(--row);
+  --bg-feed-row: var(--row);
+  --bg-hover: var(--raised);
+  --border-hair: var(--line);
+  --border: var(--line);
+  --border-strong: var(--line);
+  --border-tl: var(--line);
+  --text-primary: var(--text);
+  --text-body: var(--text);
+  --text-dim: var(--muted);
+  --text-faint: var(--muted);
+  --text-ghost: var(--muted);
+  --text-unknown: var(--muted);
+  --accent: var(--mint);
+  --accent-hover: var(--mint);
+  --accent-a04: rgba(var(--mint-rgb), .04);
+  --accent-a05: rgba(var(--mint-rgb), .05);
+  --accent-a09: rgba(var(--mint-rgb), .09);
+  --accent-a10: rgba(var(--mint-rgb), .10);
+  --accent-a12: rgba(var(--mint-rgb), .12);
+  --accent-a20: rgba(var(--mint-rgb), .20);
+  --accent-a30: rgba(var(--mint-rgb), .30);
+  --accent-a35: rgba(var(--mint-rgb), .35);
+  --accent-a40: rgba(var(--mint-rgb), .40);
+  --accent-a45: rgba(var(--mint-rgb), .45);
+  --accent-a60: rgba(var(--mint-rgb), .60);
+  --accent-a65: rgba(var(--mint-rgb), .65);
+  --accent-a70: rgba(var(--mint-rgb), .70);
+  --up: var(--mint);
+  --up-a14: rgba(var(--mint-rgb), .14);
+  --up-a16: rgba(var(--mint-rgb), .16);
+  --up-a40: rgba(var(--mint-rgb), .40);
+  --up-a45: rgba(var(--mint-rgb), .45);
+  --degraded: var(--gold);
+  --degraded-hover: var(--gold);
+  --degraded-a07: rgba(var(--gold-rgb), .07);
+  --degraded-a08: rgba(var(--gold-rgb), .08);
+  --degraded-a14: rgba(var(--gold-rgb), .14);
+  --degraded-a16: rgba(var(--gold-rgb), .16);
+  --degraded-a18: rgba(var(--gold-rgb), .18);
+  --degraded-a28: rgba(var(--gold-rgb), .28);
+  --degraded-a45: rgba(var(--gold-rgb), .45);
+  --degraded-a50: rgba(var(--gold-rgb), .50);
+  --degraded-a60: rgba(var(--gold-rgb), .60);
+  --down: var(--fault);
+  --down-a06: rgba(var(--fault-rgb), .06);
+  --down-a14: rgba(var(--fault-rgb), .14);
+  --down-a45: rgba(var(--fault-rgb), .45);
+  --down-a50: rgba(var(--fault-rgb), .50);
+  --unknown: var(--muted);
+  --watchman: var(--purple);
+  --watchman-hover: var(--purple);
+  --watchman-a06: rgba(var(--purple-rgb), .06);
+  --watchman-a10: rgba(var(--purple-rgb), .10);
+  --watchman-a14: rgba(var(--purple-rgb), .14);
+  --watchman-a20: rgba(var(--purple-rgb), .20);
+  --watchman-a30: rgba(var(--purple-rgb), .30);
+  --watchman-a45: rgba(var(--purple-rgb), .45);
+  --watchman-a60: rgba(var(--purple-rgb), .60);
+  /* The chronicle's kinds, as the app colours them: insight gold, learning
+     mint, handoff (comms) blue, decision purple. The console's other kinds
+     take the nearest app meaning; a halt or an error is a confirmed fault. */
+  --c-insight: var(--gold);
+  --c-learning: var(--mint);
+  --c-comms: var(--blue);
+  --c-decision: var(--purple);
+  --c-thread: var(--blue);
+  --c-commit: var(--blue);
+  --c-service: var(--mint);
+  --c-tools: var(--mint);
+  --c-arrival: var(--blue);
+  --c-metabolism: var(--mint);
+  --c-honk: var(--gold);
+  --c-halt: var(--fault);
+  --c-error: var(--fault);
+  --c-unknown: var(--muted);
+  --card-shadow: none;
+  --aurora-cyan: rgba(var(--mint-rgb), .05);
+  --aurora-violet: rgba(var(--purple-rgb), .05);
+  /* Type: the system UI font for headings, labels and body (no font file,
+     nothing fetched); the console's bundled monospace stays for the
+     terminal, ids, hashes, commands and times. */
+  --obs-font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: var(--obs-font-ui);
+}
+
+/* ══ 3. Header: compact ════════════════════════════════════════════════════
+   Glyph, connection, the urgent count (only when measured), search, Stack time
+   and the toggles. The phase, tools, version, bridge-up, HQ and honk blocks
+   are left to the views that show the same facts (What is running, the
+   Workroom's own note, Needs a look, Record), so the header never runs past
+   the screen. The ECG is not drawn here: it is decorative, not a measurement
+   (its element stays for the classic layout). */
+:root[data-layout="observatory"] .ecg { display: none; }
+:root[data-layout="observatory"] .stats > .stat-block:not(.clock-block) { display: none; }
+:root[data-layout="observatory"] .topbar {
+  gap: var(--sp-4);
+  padding: 10px 18px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+:root[data-layout="observatory"] .brand-sub { letter-spacing: .22em; }
+:root[data-layout="observatory"] .search-input { flex: 1 1 160px; min-width: 0; max-width: 420px; }
+:root[data-layout="observatory"] .stats { flex: 0 0 auto; gap: 12px; margin-left: auto; min-width: 0; }
+:root[data-layout="observatory"] .clock-time { font-size: 20px; }
+:root[data-layout="observatory"] #layout-switch { display: none; }
+
+.obs-urgent[hidden] { display: none !important; }
+:root[data-layout="observatory"] .obs-urgent {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  font-size: 12px; color: var(--text-dim);
+  white-space: nowrap;
+}
+:root[data-layout="observatory"] .obs-urgent b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+:root[data-layout="observatory"] .obs-urgent.is-hot { border-color: var(--down-a50); }
+:root[data-layout="observatory"] .obs-urgent.is-hot b { color: var(--down); }
+/* Open honk signals and no open halt: needs a look, the app's gold. */
+:root[data-layout="observatory"] .obs-urgent.is-look { border-color: var(--degraded-a50); }
+:root[data-layout="observatory"] .obs-urgent.is-look b { color: var(--gold); }
+:root[data-layout="observatory"] .obs-urgent.is-unmeasured { color: var(--unknown); border-style: dashed; }
+
+/* ══ 4. The three areas: rail · main · right ═══════════════════════════════
+   The four classic columns give way to one grid. The HQ Workroom's column
+   (.col-center: the HQ panel and ACTIVITY) is the main area of Overview and is
+   never moved; the other views are containers beside it in the same grid cell,
+   and observatory.js moves the OTHER panels into them (the classic positions
+   are kept as placeholders and restored on a switch back). */
+:root[data-layout="observatory"] .cockpit {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr) 340px;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "rail main right";
+  gap: 14px;
+  padding: 12px 18px 6px;
+  align-items: stretch;
+  overflow: hidden;
+}
+:root[data-layout="observatory"] .col-a,
+:root[data-layout="observatory"] .col-c,
+:root[data-layout="observatory"] .col-d { display: none; }
+:root[data-layout="observatory"] .col-center {
+  grid-area: main;
+  height: auto; min-height: 0;
+  align-self: stretch;
+  overflow: hidden;
+}
+:root[data-layout="observatory"] .obs-rail {
+  grid-area: rail;
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 0;
+}
+:root[data-layout="observatory"] .obs-views {
+  grid-area: main;
+  display: block;
+  min-height: 0; min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: var(--obs-scroll-pad);
+}
+:root[data-layout="observatory"] .obs-right {
+  grid-area: right;
+  display: flex; flex-direction: column; gap: 12px;
+  min-height: 0; min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: var(--obs-scroll-pad);
+}
+
+/* The two scrolling columns (the views and the right-hand cards) keep a
+   little room on their right. On a Mac the scrollbar is an overlay drawn over
+   the last pixels of the content once you scroll, which covered the right
+   edge of the cards (seen on the System view, 2026-12-10). The padding keeps
+   the cards' edge clear of it; scrollbar-gutter keeps the width steady where
+   the scrollbar takes real room. */
+:root[data-layout="observatory"] { --obs-scroll-pad: 10px; }
+
+/* Which area shows. No data-view yet (before observatory.js runs) reads as
+   Overview. On any other view the Workroom column is hidden, not moved: the
+   terminal keeps its session, its stream and its size. */
+:root[data-layout="observatory"]:not([data-view]) .obs-views,
+:root[data-layout="observatory"][data-view="overview"] .obs-views { display: none; }
+:root[data-layout="observatory"][data-view]:not([data-view="overview"]) .col-center { display: none; }
+:root[data-layout="observatory"] .obs-view { display: none; }
+:root[data-layout="observatory"][data-view="mesh"] .obs-view[data-view="mesh"],
+:root[data-layout="observatory"][data-view="governance"] .obs-view[data-view="governance"],
+:root[data-layout="observatory"][data-view="record"] .obs-view[data-view="record"],
+:root[data-layout="observatory"][data-view="system"] .obs-view[data-view="system"] { display: block; }
+
+/* ── The rail ── */
+:root[data-layout="observatory"] .obs-rail-title {
+  font-size: 9.5px; letter-spacing: .24em; color: var(--text-faint);
+  padding: 4px 12px 8px;
+}
+:root[data-layout="observatory"] .obs-nav {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-dim);
+  font: inherit; font-size: 13px; letter-spacing: .04em;
+  text-align: left;
+  cursor: pointer;
+}
+:root[data-layout="observatory"] .obs-nav:hover { color: var(--text-primary); background: var(--bg-hover); }
+:root[data-layout="observatory"] .obs-nav[aria-current="page"] {
+  color: var(--purple);
+  background: rgba(var(--purple-rgb), .10);
+  border-color: rgba(var(--purple-rgb), .30);
+}
+:root[data-layout="observatory"] .obs-nav:focus-visible,
+:root[data-layout="observatory"] .obs-rail-switch:focus-visible {
+  outline: 2px solid var(--purple); outline-offset: 2px;
+}
+:root[data-layout="observatory"] .obs-nav-mark { width: 16px; text-align: center; opacity: .9; }
+:root[data-layout="observatory"] .obs-rail-foot { margin-top: auto; padding: 10px 12px 4px; display: flex; flex-direction: column; gap: 8px; }
+:root[data-layout="observatory"] .obs-rail-switch {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-dim);
+  font: inherit; font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+:root[data-layout="observatory"] .obs-rail-switch:hover { color: var(--text-primary); border-color: var(--border-strong); }
+
+/* ── View headings ── */
+:root[data-layout="observatory"] .obs-view-head { display: flex; align-items: baseline; gap: 12px; padding: 2px 2px 12px; }
+:root[data-layout="observatory"] .obs-view-title { margin: 0; font-size: 15px; letter-spacing: .2em; color: var(--text-primary); font-weight: 600; }
+:root[data-layout="observatory"] .obs-view-note { font-size: 11.5px; color: var(--text-faint); }
+:root[data-layout="observatory"] .obs-view-empty { font-size: 12px; color: var(--text-faint); padding: 8px 2px; }
+
+/* ── Panels in the observatory: more room, quieter frames ── */
+:root[data-layout="observatory"] .panel { border-radius: 12px; border-color: var(--border-hair); }
+:root[data-layout="observatory"] .panel-title { color: var(--text-dim); }
+
+/* ── The right rail: Needs a look, What is running, governance ── */
+:root[data-layout="observatory"] .obs-right .attention-strip {
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid var(--border-hair);
+  border-radius: 12px;
+  background: var(--bg-card);
+}
+:root[data-layout="observatory"] .obs-right .attention-strip[hidden] { display: none; }
+:root[data-layout="observatory"] .obs-right .att-segs { flex-direction: column; align-items: flex-start; gap: 5px; }
+:root[data-layout="observatory"] .obs-right .att-seg { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+:root[data-layout="observatory"] .obs-right .att-sep { display: none; }
+.obs-gov-summary[hidden] { display: none !important; }
+:root[data-layout="observatory"] .obs-gov-line { font-size: 12px; color: var(--text-body); line-height: 1.5; overflow-wrap: anywhere; }
+:root[data-layout="observatory"] .obs-gov-line b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+:root[data-layout="observatory"] .obs-gov-line.is-missing { color: var(--down); }
+:root[data-layout="observatory"] .obs-gov-line.is-quiet { color: var(--text-faint); }
+
+/* ── Focus mode in the observatory: the Workroom takes the whole area ── */
+:root[data-layout="observatory"] body.hq-focus .cockpit {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "main";
+}
+:root[data-layout="observatory"] body.hq-focus .obs-rail,
+:root[data-layout="observatory"] body.hq-focus .obs-right,
+:root[data-layout="observatory"] body.hq-focus .obs-views { display: none; }
+:root[data-layout="observatory"] body.hq-focus .col-center { display: flex; }
+
+/* ── Two columns (1020 to 1379 wide): the rail becomes a row of tabs ── */
+@media (max-width: 1379px) {
+  :root[data-layout="observatory"] .cockpit {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "rail rail" "main right";
+  }
+  /* Wraps rather than scrolls sideways, so no button sits past the edge. */
+  :root[data-layout="observatory"] .obs-rail { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  :root[data-layout="observatory"] .obs-rail-title { display: none; }
+  :root[data-layout="observatory"] .obs-nav { flex: 0 0 auto; }
+  :root[data-layout="observatory"] .obs-rail-foot { margin: 0 0 0 auto; padding: 0; flex-direction: row; align-items: center; }
+}
+
+/* ── One column (under 1020): rail, main, right, one after another ── */
+@media (max-width: 1019px) {
+  :root[data-layout="observatory"] .cockpit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    grid-template-areas: "rail" "main" "right";
+    overflow: visible;
+  }
+  :root[data-layout="observatory"] .obs-views,
+  :root[data-layout="observatory"] .obs-right { overflow: visible; }
+  /* The page scrolls here, not these columns: no room to keep. */
+  :root[data-layout="observatory"] .obs-views,
+  :root[data-layout="observatory"] .obs-right { padding-right: 0; scrollbar-gutter: auto; }
+  /* The page scrolls here, so the Workroom column needs a height of its own
+     (the classic layout gives it 820 px in this band for the same reason). */
+  :root[data-layout="observatory"] .col-center { height: 760px; min-height: 560px; }
+  :root[data-layout="observatory"] .obs-nav { min-height: 44px; }
+  :root[data-layout="observatory"] .topbar { flex-wrap: wrap; }
+  :root[data-layout="observatory"] .search-input { order: 5; flex: 1 1 100%; max-width: none; }
+}
+:root[data-layout="observatory"] .obs-right-body { display: flex; flex-direction: column; gap: 12px; }
+:root[data-layout="observatory"] .obs-right .panel-running { flex: 0 0 auto; }
+
+/* ══ 5. The views' panels (S3) ═════════════════════════════════════════════
+   Record and System hold several panels each: they flow in columns of about
+   380 px, each panel kept whole. Governance and Mesh hold one wide panel. */
+:root[data-layout="observatory"] .obs-view-body { min-width: 0; }
+:root[data-layout="observatory"] .obs-view[data-view="record"] .obs-view-body,
+:root[data-layout="observatory"] .obs-view[data-view="system"] .obs-view-body {
+  columns: 380px;
+  column-gap: 14px;
+}
+:root[data-layout="observatory"] .obs-view-body > .panel {
+  break-inside: avoid;
+  margin: 0 0 14px;
+  min-width: 0;
+}
+/* WATCHMAN in the observatory: an unknown reading says "state unknown" in the
+   neutral gray (observatory.js renderWatchmanState), and the classic "all
+   quiet" line, drawn only when there are no sweeps, is not shown here. */
+:root[data-layout="observatory"] #watchman-list .wm-empty { display: none; }
+:root[data-layout="observatory"] .obs-wm-unknown {
+  font-size: 12.5px; color: var(--unknown); padding: 2px 0 6px;
+}
+:root[data-layout="observatory"] .obs-view[data-view="governance"] .obs-view-body > .panel,
+:root[data-layout="observatory"] .obs-view[data-view="mesh"] .obs-view-body > .panel { max-width: 980px; }
+
+/* ══ 6. Type and shape, as the Stack's iPhone app has them ══════════════════
+   The app's shapes (the alignment note of 2026-12-08, from
+   the iPhone app's design source): a card is the
+   surface colour with a 1 px line and continuous round corners (radius 21 on
+   the phone); notices are the soft mint or gold ground at radius 12 to 15,
+   a gold notice with its gold line at 25%; the main button is filled
+   (radius 15, at least 50 high), the second outlined (radius 12); a filter
+   chip is a capsule at least 36 high, chosen = filled with the text colour;
+   a status is a 7 px dot on a 15 px soft halo. Type is the system font, the
+   section label ("eyebrow") 10 px semibold uppercase with 1.2 px tracking in
+   the muted colour, the page heading 29 px medium at -1 px tracking with a
+   12 px muted line under it, body 12 to 15 px. */
+
+/* The console's 1.6-era v2 tokens, from the app's as well (recomputed on a
+   panel marked last known, as the block in §2 is). */
+:root[data-layout="observatory"],
+:root[data-layout="observatory"] .obs-last-known {
+  --v2-gold: var(--gold);
+  --v2-violet-bright: var(--purple);
+  --v2-violet-deep: var(--purple);
+  --v2-teal: var(--mint);
+  --v2-pink: var(--purple);
+  --v2-blue: var(--blue);
+  --v2-slate: var(--muted);
+  --v2-inner: var(--row);
+  --v2-inner-soft: var(--row);
+  --v2-hairline: var(--line);
+  --v2-ring-track: var(--line);
+  --v2-thread-bg: var(--row);
+  --v2-arrival-bg: var(--row);
+  --v2-arrival-brd: var(--line);
+  --v2-spiral-grad: linear-gradient(var(--surface), var(--surface));
+  --v2-spiral-border: var(--line);
+  --v2-brand-glow: none;
+  --v2-phase-glow: none;
+  /* Card radius on the desktop: 16 px, a smaller step of the app's 21. Why:
+     desktop cards here are narrow columns of dense rows (about 380 px wide in
+     the views), where 21 px corners crowd the first and last rows; 16 keeps
+     the same continuous-corner family at the desktop's smaller type. */
+  --r-xl: 16px;
+  --r-lg: 12px;
+  --r: 10px;
+}
+
+:root[data-layout="observatory"] body {
+  font-family: var(--obs-font-ui);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+/* Times, ids, hashes and commands keep the bundled monospace. */
+:root[data-layout="observatory"] :is(.clock-time, .clock-date, .feed-time, .chr-when, .wm-when,
+  .mir-when, .thr-when, .run-commit, .gov-tool, .seat-name, .svc-pid, .ex-time, .ex-text, #hq-term) {
+  font-family: var(--font-mono);
+}
+:root[data-layout="observatory"] .topbar { background: var(--ground); border-bottom: 1px solid var(--line); }
+:root[data-layout="observatory"] .brand-title { font-weight: 600; letter-spacing: -.2px; }
+:root[data-layout="observatory"] .brand-sub {
+  font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+}
+
+/* Cards. */
+:root[data-layout="observatory"] .panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  box-shadow: none;
+  padding: 16px 17px 14px;
+}
+:root[data-layout="observatory"] .panel-head { border-bottom: 0; padding-bottom: 2px; }
+/* The section label: the app's eyebrow. */
+:root[data-layout="observatory"] :is(.panel-title, .obs-rail-title) {
+  font-family: var(--obs-font-ui);
+  font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase;
+  color: var(--muted);
+}
+:root[data-layout="observatory"] .panel-note { font-size: 11px; color: var(--muted); }
+
+/* A missing or unreadable source is unknown, not a fault: muted, with its
+   word, on a dashed line (the classic layout draws it red). */
+:root[data-layout="observatory"] .panel-missing {
+  color: var(--muted); background: transparent;
+  border: 1px dashed var(--line); border-radius: var(--r-lg);
+  font-size: 11.5px;
+}
+:root[data-layout="observatory"] .panel-note.is-missing,
+:root[data-layout="observatory"] .obs-gov-line.is-missing { color: var(--muted); }
+:root[data-layout="observatory"] .panel-note.is-stale { color: var(--gold); }
+
+/* The view's heading: the app's page heading and the muted line under it. */
+:root[data-layout="observatory"] .obs-view-head { flex-direction: column; align-items: flex-start; gap: 2px; padding: 2px 2px 14px; }
+:root[data-layout="observatory"] .obs-view-title {
+  font-family: var(--obs-font-ui);
+  font-size: 29px; font-weight: 500; letter-spacing: -1px; line-height: 1.15;
+  color: var(--text);
+}
+:root[data-layout="observatory"] .obs-view-note { font-size: 12px; color: var(--muted); }
+
+/* Notices: NEEDS A LOOK is a card, and the app's gold notice only when
+   something in it needs a look (observatory.js renderAttentionTone). A
+   segment that says a source is unknown is neutral, with its word; red is
+   left to a confirmed fault (a guardian issue, a ledger error, no answer). */
+:root[data-layout="observatory"] .obs-right .attention-strip {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+:root[data-layout="observatory"] .obs-right .attention-strip.obs-needs-look {
+  background: var(--gold-bg);
+  border-color: rgba(var(--gold-rgb), .25);
+}
+:root[data-layout="observatory"] .obs-right .att-seg { color: var(--text); }
+:root[data-layout="observatory"] .att-seg.obs-unknown b { color: var(--muted); }
+/* On the gold notice muted is 4.44:1 in light (a fail), so an unknown word
+   there is the neutral text colour at normal weight, still with its word. */
+:root[data-layout="observatory"] .obs-needs-look .att-seg.obs-unknown b { color: var(--text); font-weight: 400; }
+:root[data-layout="observatory"] .hq-comms.obs-unknown { color: var(--muted); }
+
+/* Chips: capsules, at least 36 high; chosen = filled with the text colour. */
+:root[data-layout="observatory"] .chip {
+  font-family: var(--obs-font-ui);
+  font-size: 12px; font-weight: 600; letter-spacing: 0;
+  min-height: 36px; padding: 0 14px;
+  color: var(--muted); background: transparent;
+  border: 1px solid var(--line); border-radius: var(--r-pill);
+}
+:root[data-layout="observatory"] .chip:hover { color: var(--text); background: var(--raised); }
+:root[data-layout="observatory"] :is(.chip.is-active, .chip.is-clear) {
+  color: var(--ground); background: var(--text); border-color: var(--text);
+}
+:root[data-layout="observatory"] :is(.chip.is-active, .chip.is-clear) .chip-n { opacity: .75; }
+
+/* Buttons. The main one is the HQ panel's Start: filled. The rest are the
+   app's second button: outlined, radius 12. */
+:root[data-layout="observatory"] #hq-start {
+  background: var(--button); color: var(--button-text);
+  border: 0; border-radius: 15px; min-height: 50px; padding: 0 22px;
+  font-family: var(--obs-font-ui); font-size: 15px; font-weight: 600;
+}
+:root[data-layout="observatory"] :is(.panel-hq .panel-head .btn, .obs-rail-switch, .theme-toggle) {
+  background: transparent; border: 1px solid var(--line); border-radius: 12px; color: var(--muted);
+}
+:root[data-layout="observatory"] :is(.panel-hq .panel-head .btn, .obs-rail-switch, .theme-toggle):hover {
+  color: var(--text); background: var(--raised); border-color: var(--line);
+}
+:root[data-layout="observatory"] .obs-nav { border-radius: 12px; font-size: 14px; letter-spacing: 0; color: var(--muted); }
+:root[data-layout="observatory"] .search-input {
+  font-family: var(--obs-font-ui); background: var(--row); border: 1px solid var(--line);
+  border-radius: 12px; color: var(--text);
+}
+
+/* The connection pill: a 7 px dot on a 15 px soft halo, the word in its tint,
+   no glow. */
+:root[data-layout="observatory"] .status-pill { border-color: var(--line); background: transparent; }
+:root[data-layout="observatory"] .status-dot { width: 7px; height: 7px; }
+:root[data-layout="observatory"] .status-pill .status-label { text-shadow: none; font-family: var(--obs-font-ui); font-weight: 600; letter-spacing: 1px; }
+:root[data-layout="observatory"] .status-pill.is-ok .status-dot { background: var(--mint); box-shadow: 0 0 0 4px rgba(var(--mint-rgb), .22); }
+:root[data-layout="observatory"] .status-pill.is-degraded .status-dot { background: var(--gold); box-shadow: 0 0 0 4px rgba(var(--gold-rgb), .22); }
+:root[data-layout="observatory"] .status-pill.is-down .status-dot { background: var(--fault); box-shadow: 0 0 0 4px rgba(var(--fault-rgb), .22); }
+:root[data-layout="observatory"] .status-pill .status-dot { background: var(--muted); box-shadow: 0 0 0 4px rgba(127, 127, 127, .18); }
+:root[data-layout="observatory"] .status-pill.is-ok .status-label { color: var(--mint); }
+:root[data-layout="observatory"] .status-pill.is-degraded .status-label { color: var(--gold); }
+:root[data-layout="observatory"] .status-pill.is-down .status-label { color: var(--fault); }
+
+/* ══ 7. Mesh (S4) ══════════════════════════════════════════════════════════
+   Services and registered seats as two bands of nodes, with a detail pane.
+   No line is drawn between any two nodes: the payload measures no link.
+   The classic SERVICES graph (#topology) is not drawn in the observatory: its
+   hub is chosen by the name "bridge" and its spokes are drawn from that, which
+   is a relationship inferred from a name. The services list beside it stays,
+   and the Mesh view is the observatory's graph. */
+:root[data-layout="observatory"] #topology { display: none; }
+
+:root[data-layout="observatory"] .obs-view[data-view="mesh"] .obs-view-body > .panel.obs-mesh { max-width: none; }
+:root[data-layout="observatory"] .obs-mesh { container-type: inline-size; }
+:root[data-layout="observatory"] .obs-mesh-body {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start;
+}
+@container (max-width: 700px) {
+  :root[data-layout="observatory"] .obs-mesh-body { grid-template-columns: minmax(0, 1fr); }
+}
+:root[data-layout="observatory"] .obs-mesh-map { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+:root[data-layout="observatory"] .obs-mesh-band {
+  border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 12px 14px; background: var(--row);
+}
+:root[data-layout="observatory"] .obs-mesh-band-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 10px; }
+:root[data-layout="observatory"] .obs-mesh-band-title {
+  font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+}
+:root[data-layout="observatory"] .obs-mesh-band-src { font-size: 11.5px; color: var(--muted); }
+:root[data-layout="observatory"] .obs-mesh-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px;
+}
+:root[data-layout="observatory"] .obs-mesh-missing {
+  font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r-lg); padding: 8px 10px;
+}
+:root[data-layout="observatory"] .obs-mesh-node {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px;
+  align-items: center; text-align: left;
+  min-height: 56px; padding: 8px 12px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px;
+  font: inherit; cursor: pointer;
+}
+/* Hover changes the line, not the ground: muted words on the light raised
+   ground would fall to 4.26:1. */
+:root[data-layout="observatory"] .obs-mesh-node:hover { border-color: var(--muted); }
+:root[data-layout="observatory"] .obs-mesh-node:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+:root[data-layout="observatory"] .obs-mesh-node[aria-pressed="true"] { border-color: var(--purple); }
+/* The two kinds look different: a service is a round mark, a seat a square. */
+:root[data-layout="observatory"] .obs-mesh-shape {
+  grid-row: 1 / 3; width: 14px; height: 14px; border: 2px solid var(--muted); background: transparent;
+}
+:root[data-layout="observatory"] .obs-mesh-svc .obs-mesh-shape { border-radius: 50%; }
+:root[data-layout="observatory"] .obs-mesh-seat .obs-mesh-shape { border-radius: 3px; }
+:root[data-layout="observatory"] .obs-mesh-name { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+:root[data-layout="observatory"] .obs-mesh-word { font-size: 11.5px; color: var(--muted); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-ok .obs-mesh-shape { border-color: var(--mint); background: rgba(var(--mint-rgb), .25); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-ok .obs-mesh-word { color: var(--mint); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-warn .obs-mesh-shape { border-color: var(--gold); background: rgba(var(--gold-rgb), .25); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-warn .obs-mesh-word { color: var(--gold); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-fault .obs-mesh-shape { border-color: var(--fault); background: rgba(var(--fault-rgb), .25); }
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-fault .obs-mesh-word { color: var(--fault); }
+/* A seat's registry entry is not a live reading: purple, the navigation
+   colour, never the healthy mint. */
+:root[data-layout="observatory"] .obs-mesh-node.obs-st-seat .obs-mesh-shape { border-color: var(--purple); }
+:root[data-layout="observatory"] .obs-mesh-unreachable .obs-mesh-word { color: var(--muted); }
+
+:root[data-layout="observatory"] .obs-mesh-detail {
+  border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px; background: var(--row); min-width: 0;
+}
+:root[data-layout="observatory"] .obs-mesh-kind {
+  font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+}
+:root[data-layout="observatory"] .obs-mesh-title { margin: 2px 0 10px; font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+:root[data-layout="observatory"] .obs-mesh-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12px; }
+:root[data-layout="observatory"] .obs-mesh-fields dt { color: var(--muted); }
+:root[data-layout="observatory"] .obs-mesh-fields dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+:root[data-layout="observatory"] .obs-mesh-fields dd.obs-nm { color: var(--muted); font-style: italic; }
+:root[data-layout="observatory"] :is(.obs-mesh-hint, .obs-mesh-note, .obs-mesh-absent) { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+
+/* ══ 8. The chronicle reader in the Chronicle view (S5) ═════════════════════
+   explorer.css lays the reader out (its rules are all .ex-*); these rules
+   only fit it into the observatory's card and type. It spans the view's
+   columns, above the Chronicle panels. Narrow readers collapse by the width
+   of the reader itself (a container query), not the window: at 1440 the main
+   area is about 870 px. Below 760 px it shows one pane: the list, and the
+   opened entry under it once one is opened (explorer.js brings it into view). */
+:root[data-layout="observatory"] .obs-view[data-view="record"] .obs-view-body > .panel.obs-reader {
+  column-span: all; max-width: none;
+}
+:root[data-layout="observatory"] .obs-reader-body { container-type: inline-size; min-width: 0; }
+:root[data-layout="observatory"] .obs-reader .ex-reader-top { display: flex; justify-content: flex-end; }
+:root[data-layout="observatory"] .obs-reader .ex-asof { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+:root[data-layout="observatory"] .obs-reader .ex-filters { margin-top: 6px; }
+:root[data-layout="observatory"] .obs-reader .ex-filters label {
+  font-family: var(--obs-font-ui); font-size: 10px; font-weight: 600; letter-spacing: 1.2px; color: var(--muted);
+}
+:root[data-layout="observatory"] .obs-reader .ex-filters :is(input, select) {
+  font-family: var(--obs-font-ui); background: var(--row); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; min-height: 36px; padding: 0 10px;
+}
+:root[data-layout="observatory"] .obs-reader .ex-filters :is(input, select):focus { outline: 2px solid var(--purple); outline-offset: 1px; }
+:root[data-layout="observatory"] .obs-reader .ex-btn {
+  font-family: var(--obs-font-ui); font-size: 13px; font-weight: 600;
+  min-height: 36px; padding: 0 14px; border-radius: 12px;
+  background: transparent; color: var(--text); border: 1px solid var(--line);
+}
+:root[data-layout="observatory"] .obs-reader #obs-f-go { background: var(--button); color: var(--button-text); border-color: var(--button); }
+:root[data-layout="observatory"] .obs-reader .ex-btn:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+:root[data-layout="observatory"] .obs-reader #obs-f-go:hover { color: var(--button-text); }
+:root[data-layout="observatory"] .obs-reader .ex-btn:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+:root[data-layout="observatory"] .obs-reader .ex-hint { font-size: 12px; color: var(--muted); }
+:root[data-layout="observatory"] .obs-reader .ex-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+:root[data-layout="observatory"] .obs-reader :is(.ex-list-col, .ex-detail) {
+  background: var(--row); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: none;
+}
+:root[data-layout="observatory"] .obs-reader .ex-detail { max-height: 70vh; overflow: auto; }
+:root[data-layout="observatory"] .obs-reader :is(.ex-coverage, .ex-pager, .ex-row-head) { font-family: var(--font-mono); }
+:root[data-layout="observatory"] .obs-reader .ex-first { font-family: var(--obs-font-ui); color: var(--text); min-height: 28px; }
+:root[data-layout="observatory"] .obs-reader .ex-first:hover { color: var(--mint); }
+:root[data-layout="observatory"] .obs-reader .ex-first:focus-visible { outline: 2px solid var(--purple); }
+:root[data-layout="observatory"] .obs-reader :is(.ex-notice, .ex-quiet, .ex-empty, .ex-cov-note, .ex-label) { color: var(--muted); }
+:root[data-layout="observatory"] .obs-reader .ex-kind-lived .ex-notice { color: var(--purple); }
+:root[data-layout="observatory"] .obs-reader .ex-badge { color: var(--gold); border-color: rgba(var(--gold-rgb), .5); }
+:root[data-layout="observatory"] .obs-reader .ex-off {
+  list-style: none; font-size: 12.5px; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: var(--r-lg); padding: 10px 12px; margin-top: 6px;
+}
+:root[data-layout="observatory"] .obs-reader .ex-error { color: var(--fault); }
+@container (max-width: 760px) {
+  :root[data-layout="observatory"] .obs-reader .ex-main { grid-template-columns: minmax(0, 1fr); }
+  :root[data-layout="observatory"] .obs-reader .ex-detail:not([data-open]) { display: none; }
+  :root[data-layout="observatory"] .obs-reader .ex-detail { max-height: none; }
+  :root[data-layout="observatory"] .obs-reader .ex-filters label { flex: 1 1 130px; }
+  :root[data-layout="observatory"] .obs-reader .ex-filters :is(input, select) { min-width: 0; width: 100%; }
+}
+
+/* ══ 9. Motion (S6): Live, Calm, Reduced ════════════════════════════════════
+   observatory.js sets <html data-motion> to live, calm or reduced (the
+   system's reduced-motion setting always wins). The observatory's motion:
+   * nothing decorative loops: the classic breathing dots, blinking dots, the
+     drifting grid, the incident wash, the ECG and the topology's dash-flow
+     and halo pulses are all stopped here (the topology and ECG are not drawn
+     here at all), whatever the setting;
+   * no edge ever animates: the observatory draws no edge;
+   * the aurora drifts only in Live, and only with its own toggle on; in Calm
+     and Reduced it stands still;
+   * cues only for MEASURED changes between two polls (observatory.js):
+     a changed status word fades in (180-220 ms), in Live with one ring
+     (560 ms); a newly observed event enters (260 ms, opacity and a 5 px
+     rise in Live, opacity only in Calm); in Live a chosen view fades in
+     (220 ms) and a selected node's ring fades (200 ms);
+   * every keyframe and transition here is opacity or transform, nothing else
+     (a test reads this file to hold it so); classic transitions of colour and
+     background are instant here. */
+:root[data-layout="observatory"] *,
+:root[data-layout="observatory"] *::before,
+:root[data-layout="observatory"] *::after { transition: none; }
+:root[data-layout="observatory"] :is(.bg-grid, .bg-incident-wash, .status-dot, .ecg-group, .clock-dot,
+  .incident-icon, .act-pulse, .topo-edge, .topo-halo) { animation: none !important; }
+:root[data-layout="observatory"]:not([data-motion="live"]) :is(.bg-aurora-1, .bg-aurora-2) { animation: none !important; }
+:root[data-layout="observatory"] .feed-row.is-new { background: var(--bg-feed-row); }
+
+@keyframes obs-word-in { from { opacity: .3; } to { opacity: 1; } }
+@keyframes obs-ring {
+  from { opacity: .7; transform: scale(1); }
+  to { opacity: 0; transform: scale(2.4); }
+}
+@keyframes obs-enter-rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@keyframes obs-enter-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes obs-view-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* A changed status: the word fades in (Live and Calm). */
+:root[data-layout="observatory"]:is([data-motion="live"], [data-motion="calm"]) .obs-mesh-node.obs-cue-word .obs-mesh-word,
+:root[data-layout="observatory"]:is([data-motion="live"], [data-motion="calm"]) .status-pill.obs-cue-word .status-label {
+  animation: obs-word-in 200ms ease-out 1;
+}
+/* And, in Live, one ring from the node's mark or the pill's dot. */
+:root[data-layout="observatory"] .obs-mesh-shape,
+:root[data-layout="observatory"] .status-pill .status-dot { position: relative; }
+:root[data-layout="observatory"][data-motion="live"] .obs-mesh-node.obs-cue-ring .obs-mesh-shape::after,
+:root[data-layout="observatory"][data-motion="live"] .status-pill.obs-cue-ring .status-dot::after {
+  content: ''; position: absolute; inset: -3px; border-radius: inherit;
+  border: 2px solid currentColor; color: var(--muted);
+  opacity: 0; pointer-events: none;
+  animation: obs-ring 560ms ease-out 1;
+}
+:root[data-layout="observatory"] .status-pill .status-dot { border-radius: 50%; }
+:root[data-layout="observatory"][data-motion="live"] .obs-mesh-node.obs-st-ok.obs-cue-ring .obs-mesh-shape::after { color: var(--mint); }
+:root[data-layout="observatory"][data-motion="live"] .obs-mesh-node.obs-st-warn.obs-cue-ring .obs-mesh-shape::after { color: var(--gold); }
+:root[data-layout="observatory"][data-motion="live"] .obs-mesh-node.obs-st-fault.obs-cue-ring .obs-mesh-shape::after { color: var(--fault); }
+
+/* A newly observed event enters. */
+:root[data-layout="observatory"][data-motion="live"] .feed-row.obs-enter { animation: obs-enter-rise 260ms ease-out 1; }
+:root[data-layout="observatory"][data-motion="calm"] .feed-row.obs-enter { animation: obs-enter-fade 260ms ease-out 1; }
+
+/* A chosen view fades in (Live only; never on the page's first paint). */
+:root[data-layout="observatory"][data-motion="live"] .obs-view.obs-view-enter { animation: obs-view-in 220ms ease-out 1; }
+
+/* A selected node: its ring is an overlay that fades (Live), at once
+   otherwise. The ring is drawn by opacity, not by a border change. */
+:root[data-layout="observatory"] .obs-mesh-node { position: relative; }
+:root[data-layout="observatory"] .obs-mesh-node[aria-pressed="true"] { box-shadow: none; }
+:root[data-layout="observatory"] .obs-mesh-node::before {
+  content: ''; position: absolute; inset: -1px; border-radius: 12px;
+  box-shadow: inset 0 0 0 2px var(--purple); opacity: 0; pointer-events: none;
+}
+:root[data-layout="observatory"] .obs-mesh-node[aria-pressed="true"]::before { opacity: 1; }
+:root[data-layout="observatory"][data-motion="live"] .obs-mesh-node::before { transition: opacity 200ms ease-out; }
+
+/* Reduced, chosen here or asked for by the system: nothing moves. */
+:root[data-layout="observatory"][data-motion="reduced"] *,
+:root[data-layout="observatory"][data-motion="reduced"] *::before,
+:root[data-layout="observatory"][data-motion="reduced"] *::after { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-layout="observatory"] *,
+  :root[data-layout="observatory"] *::before,
+  :root[data-layout="observatory"] *::after { animation: none !important; transition: none !important; }
+}
+
+/* The motion setting, in the rail's foot: a small radio group. */
+:root[data-layout="observatory"] .obs-motion { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+:root[data-layout="observatory"] .obs-motion-label {
+  width: 100%; font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+}
+:root[data-layout="observatory"] .obs-motion button {
+  min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+}
+:root[data-layout="observatory"] .obs-motion button[aria-checked="true"] { background: var(--text); color: var(--ground); border-color: var(--text); }
+:root[data-layout="observatory"] .obs-motion button:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+:root[data-layout="observatory"] .obs-motion-note { font-size: 11px; color: var(--muted); margin: 0; }
+@media (max-width: 1379px) {
+  :root[data-layout="observatory"] .obs-motion-label { width: auto; margin-right: 4px; }
+}
+
+/* ══ 10. Contrast, from the rendered audit ═════════════════════════════════
+   The palette's pairs pass (§2); these are pairs the page itself composes,
+   found by the capture tool's rendered audit (--contrast 1: each text's
+   colour against its composited ground, at 4.5:1 for small text). Each rule
+   names what failed and by how much before it.
+   * Dimming by opacity: the activity chips' counts (.55: 2.99 dark, 2.10
+     light), the rail's view marks (.9: 4.10 light), and a stale self-model
+     (.62 with desaturation: 2.34 to 4.09 light). Here the text stays at full
+     strength; a stale mirror is said by its panel note, not by fading. */
+:root[data-layout="observatory"] .chip-n,
+:root[data-layout="observatory"] :is(.chip.is-active, .chip.is-clear) .chip-n,
+:root[data-layout="observatory"] .obs-nav-mark { opacity: 1; }
+:root[data-layout="observatory"] .mirror-body.is-stale { opacity: 1; filter: none; }
+/* * The incident strip's dot separator, drawn in a fixed near-black (1.18). */
+:root[data-layout="observatory"] .incident-sep { color: var(--muted); }
+/* * NEEDS A LOOK's own label on the light gold notice (muted 4.44). */
+:root[data-layout="observatory"] .obs-needs-look :is(.att-label, .att-old) { color: var(--text); }
+/* * Status pills on their own 14% tint (light: mint 4.41, gold 4.39, purple
+     4.27; dark: the fault red 4.26). The pill keeps its tinted line and drops
+     the tinted ground, so its word sits on the row (light ground: mint 5.33,
+     gold 5.29, purple 5.12; dark raised: fault 5.35). No glow: the app has
+     none. */
+:root[data-layout="observatory"] :is(.svc-pill, .wm-pill) { text-shadow: none; background: transparent; }
+/* * A chronicle entry's tinted ground (a halt's fault tint: muted 4.19 light).
+     Here every entry sits on the row; its kind is in its word and its line. */
+:root[data-layout="observatory"] .chr-entry,
+:root[data-layout="observatory"] .chr-entry.is-halt { background: var(--row); }
+
+/* ══ 11. Phone and tablet (S7) ═════════════════════════════════════════════
+   At 900 px wide and under (a phone, and a tablet held upright: 768 to 834)
+   the observatory is one column with a bottom tab bar, as the Stack's iPhone
+   app has one (MainTabs.swift: the system tab bar, a SwiftUI TabView with the
+   app's four tabs; here the design's five views). The app tints the chosen
+   tab with its own tint, mint; here the chosen tab is purple, the
+   navigation colour of the alignment note, with mint kept for observed and
+   healthy. Why 900: the page locks to the window from 920 wide
+   (app.js initViewportLock), and the two-column grid starts at 1020; under
+   900 the left rail would be a wrapping row of buttons eating the first
+   screen, so the views move to the bottom bar instead.
+   * The first screen holds the connection pill, Stack time, the urgent count
+     (the header) and the views (the bar, fixed to the bottom).
+   * The HQ terminal is not drawn here: #hq-panel is display:none, which
+     hqRefit skips (a host with no box), so nothing is resized, started or
+     stopped and the session and its stream go on untouched. In its place,
+     the HQ status line the header already shows (#stat-hq-main and
+     #stat-hq-sub, mirrored by observatory.js). It shows nothing the page
+     does not already show, and grants nothing.
+   * The rail keeps only its foot (motion and the switch back to classic),
+     placed after the views, at the end of the page.
+   * Every control a finger reaches here is at least 44 CSS px each way
+     (the design's 44). The tabs are 56 high: the app sets no height of its
+     own, and the system tab bar it uses is about 49 points tall before the
+     home-indicator inset, which env(safe-area-inset-bottom) adds here. */
+:root[data-layout="observatory"] .obs-tabbar { display: none; }
+.obs-hq-line { display: none; }
+@media (max-width: 900px) {
+  :root[data-layout="observatory"] .cockpit {
+    grid-template-areas: "main" "right" "rail";
+  }
+  :root[data-layout="observatory"] .obs-rail :is(.obs-nav, .obs-rail-title) { display: none; }
+  :root[data-layout="observatory"] .obs-rail-foot { margin: 0; padding: 4px 2px; flex-direction: column; align-items: flex-start; }
+  :root[data-layout="observatory"] .obs-motion-label { width: 100%; }
+
+  /* The Workroom column: the HQ status line, then ACTIVITY. */
+  :root[data-layout="observatory"] #hq-panel { display: none; }
+  :root[data-layout="observatory"] .col-center { height: auto; min-height: 0; overflow: visible; }
+  :root[data-layout="observatory"] .col-center > .panel-act { flex: 0 0 auto; height: 560px; }
+  :root[data-layout="observatory"] .obs-hq-line {
+    display: block;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xl);
+    padding: 14px 17px;
+  }
+  :root[data-layout="observatory"] .obs-hq-line-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  :root[data-layout="observatory"] .obs-hq-line-title {
+    font-size: 10px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+  }
+  :root[data-layout="observatory"] .obs-hq-line-note { font-size: 11px; color: var(--muted); }
+  :root[data-layout="observatory"] :is(.obs-hq-line-main, .obs-hq-line-sub) {
+    margin: 6px 0 0; font-family: var(--font-mono); font-size: 13px; color: var(--text); overflow-wrap: anywhere;
+  }
+  :root[data-layout="observatory"] .obs-hq-line-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  :root[data-layout="observatory"] .obs-hq-line-main.obs-tone-live { color: var(--mint); }
+  :root[data-layout="observatory"] .obs-hq-line-main.obs-tone-fault { color: var(--fault); }
+  :root[data-layout="observatory"] .obs-hq-line-sub.obs-tone-stale { color: var(--gold); }
+  /* A start asked here and not sent (review round 1, F1): needs a look. */
+  :root[data-layout="observatory"] .obs-hq-line-held {
+    margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--gold);
+  }
+
+  /* The bottom tab bar. */
+  :root[data-layout="observatory"] .obs-tabbar {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    padding: 0 4px env(safe-area-inset-bottom, 0px);
+    background: var(--surface); border-top: 1px solid var(--line);
+  }
+  :root[data-layout="observatory"] .obs-tab {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    min-height: 56px; min-width: 44px; padding: 6px 2px;
+    background: none; border: 0; border-radius: 12px;
+    color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  :root[data-layout="observatory"] .obs-tab-mark { font-size: 17px; line-height: 1; }
+  :root[data-layout="observatory"] .obs-tab[aria-current="page"] { color: var(--purple); }
+  :root[data-layout="observatory"] .obs-tab:focus-visible { outline: 2px solid var(--purple); outline-offset: -2px; }
+  /* Room under the page for the bar, so nothing ends behind it. */
+  :root[data-layout="observatory"] .shell { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+
+  /* Targets of 44 CSS px. */
+  :root[data-layout="observatory"] .theme-toggle { width: 44px; height: 44px; }
+  :root[data-layout="observatory"] :is(.obs-motion button, .obs-rail-switch) { min-height: 44px; min-width: 44px; }
+  :root[data-layout="observatory"] .chip { min-height: 44px; min-width: 44px; }
+  /* Measured under 44 at 768 and 390 by the capture tool's --narrow audit
+     (heights): the search field 34, the incident strip's ACK 21, the
+     reader's filter fields and buttons 36, its row openers 28. */
+  :root[data-layout="observatory"] .search-input { min-height: 44px; }
+  :root[data-layout="observatory"] .btn-ack { min-height: 44px; min-width: 44px; }
+  :root[data-layout="observatory"] .obs-reader :is(.ex-filters input, .ex-filters select, .ex-btn) { min-height: 44px; }
+  :root[data-layout="observatory"] .obs-reader .ex-first { min-height: 44px; }
+}
+/* On a phone (480 and under) the clock takes its own row and the three
+   44 px toggles share the next, rather than one toggle wrapping alone. */
+@media (max-width: 480px) {
+  :root[data-layout="observatory"] .stats > .clock-block { flex: 1 0 100%; }
+}
+
+/* ══ 12. A failed poll: the last reading, shown as last known (review round 1, F2)
+   When a poll fails the header says UNREACHABLE, and app.js redraws only the
+   header, NEEDS A LOOK, WHAT IS RUNNING and the HQ notes. Every other panel
+   still holds the last good poll's reading. In the observatory those panels
+   are marked last known by observatory.js (class obs-last-known and a line
+   saying so) and every tint in them is neutral: the app's tokens are set to
+   muted on the panel and the console's tokens (the block in §2) are
+   recomputed from them, so mint, gold, red, blue and purple all read as
+   muted. Nothing is moved or resized; the next good poll clears it. The
+   header's "N/M UP" (a count from the last good poll) is not drawn, and the
+   clock's dot is neutral, beside UNREACHABLE. */
+:root[data-layout="observatory"] .obs-last-known {
+  --mint: var(--muted); --mint-rgb: var(--muted-rgb);
+  --gold: var(--muted); --gold-rgb: var(--muted-rgb);
+  --fault: var(--muted); --fault-rgb: var(--muted-rgb);
+  --blue: var(--muted); --purple: var(--muted); --purple-rgb: var(--muted-rgb);
+  --mint-bg: var(--surface); --gold-bg: var(--surface); --fault-bg: var(--surface);
+}
+:root[data-layout="observatory"] .obs-last-known-line {
+  margin: 2px 0 8px; font-size: 11.5px; line-height: 1.4; color: var(--muted);
+}
+:root[data-layout="observatory"][data-obs-poll="failed"] .status-uptext { display: none; }
+:root[data-layout="observatory"][data-obs-poll="failed"] .clock-dot { background: var(--muted); box-shadow: none; }
+
+/* ══ 13. Red only for a confirmed fault (review round 1, F3) ═══════════════
+   The fault red is kept for what the real server reports as a fault. These
+   lines are an absent, unknown, partial or unavailable reading, which the app
+   draws neutral with its word; style.css and explorer.css draw them in
+   --down, so here they are muted. The statuses behind each, as the real
+   server sends them (src/sovereign_stack, read 2026-12-09):
+   * "CATALOG ABSENT": open_threads_index.status is "present" or "absent"
+     (dashboard_readers.read_open_threads_index and its _absent helper); app.js
+     draws this title for any status but "present".
+   * the spiral's foot "insights/handoffs unavailable": the bridge heartbeat's
+     counts were not reachable (app.js renderSpiral, no surfaces).
+   * the guardian's expected-listeners line: "absent" and "not_supplied" are
+     neutral; "unreadable:..." and "malformed:..." are a broken file and keep
+     the red (observatory.js toneExpectedListeners adds obs-fault).
+   * the reader's "partial read: <reason>": the recall envelope's
+     partial_reasons, a coverage note (explorer.js gives it ex-partial); a
+     failed request ("request failed", ex-error alone) keeps the red.
+   * a seat's "enabled" or "disabled" (seats.seats[].enabled) is a registry
+     setting, not a health reading: neutral, as the Mesh card's seat words. */
+:root[data-layout="observatory"] .oti-absent-title { color: var(--muted); }
+:root[data-layout="observatory"] .panel-spiral .spi-foot.is-missing { color: var(--muted); }
+:root[data-layout="observatory"] .panel-guardian .spi-foot.is-missing { color: var(--muted); }
+:root[data-layout="observatory"] .panel-guardian .spi-foot.is-missing.obs-fault { color: var(--fault); }
+:root[data-layout="observatory"] .obs-reader .ex-partial { color: var(--muted); }
+:root[data-layout="observatory"] .seat-state { color: var(--muted); }
+
+/* ══ 14. The self-model's BLIND SPOT (review round 1 follow-up, F6) ════════
+   A category of self-observation, not a fault reading: style.css draws it in
+   --down. In the observatory it is gold, needs a look, told
+   from the other gold (DRIFT) by its word. */
+:root[data-layout="observatory"] .mir-entry.m-blind_spot { border-left-color: var(--gold); }
+:root[data-layout="observatory"] .m-blind_spot .mir-cat { color: var(--gold); }

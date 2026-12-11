@@ -469,8 +469,11 @@ class TestPageAssets:
             assert needle in html, needle
         # 12 existing sections carry class="panel ..." plus the HQ panel, plus
         # the version 2 console's panels (2026-12-02; pinned by name in
-        # tests/test_dashboard_v2_build.py).
-        assert html.count('class="panel ') == 13 + 3
+        # tests/test_dashboard_v2_build.py), plus the Console V3 observatory's
+        # one panel of its own (the right rail's governance summary, drawn only
+        # in the observatory layout; tests/test_console_v3_observatory.py).
+        assert html.count('class="panel ') == 13 + 3 + 1
+        assert html.count('class="panel obs-gov-summary"') == 1
         # The HQ panel and ACTIVITY share the center column, HQ first; the
         # banner sits in its reserved slot above the terminal. The slice ends
         # at the column's OWN closing tag (div depth counter), not end of file.
