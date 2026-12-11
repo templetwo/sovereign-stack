@@ -256,24 +256,12 @@ def _watcher_loop() -> None:
             for label, now_state in current.items():
                 prev = last_service_state.get(label, {})
                 # Surface transitions: state changed OR pid changed (restart).
-                state_changed = now_state.get("state") != prev.get("state")
-                pid_changed = (
-                    now_state.get("pid") is not None
-                    and prev.get("pid") is not None
-                    and now_state.get("pid") != prev.get("pid")
-                )
-                if state_changed:
-                    _GLOBAL_FEED.add(
-                        dashboard.CAT_DEPLOY,
-                        f"{label.split('.')[-1]}: "
-                        f"{prev.get('state', '—')} → {now_state.get('state', '—')}",
-                    )
-                elif pid_changed:
-                    _GLOBAL_FEED.add(
-                        dashboard.CAT_DEPLOY,
-                        f"{label.split('.')[-1]} restarted: "
-                        f"pid {prev.get('pid')} → {now_state.get('pid')}",
-                    )
+                # Timer jobs' clean start/stop swings are collapsed, and a
+                # non-zero exit still shows (dashboard.service_transition_events).
+                for category, message in dashboard.service_transition_events(
+                    label, prev, now_state
+                ):
+                    _GLOBAL_FEED.add(category, message)
             last_service_state = current
 
             # ── p95 probe sampler (BUILD_SPEC.md §1b) ──
@@ -870,14 +858,22 @@ def _guarded_restart_confirm(service: str, confirm_token: str) -> connectivity.A
     if not label:
         raise ValueError(f"unknown service: {service!r}")
     target = f"gui/{os.getuid()}/{label}"
-    proc = subprocess.run(  # noqa: S603 — fixed argv, label from a hardcoded allowlist, shell=False
-        ["launchctl", "kickstart", "-k", target],
-        capture_output=True,
-        text=True,
-        timeout=10.0,
-        check=False,
-        shell=False,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603 — fixed argv, label from a hardcoded allowlist, shell=False
+            ["launchctl", "kickstart", "-k", target],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+            shell=False,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
+        return connectivity.ActionResult(
+            name=service,
+            action="restart",
+            ok=False,
+            stderr=f"launchctl could not be run: {type(exc).__name__}",
+        )
     return connectivity.ActionResult(
         name=service,
         action="restart",

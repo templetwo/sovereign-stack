@@ -1080,6 +1080,64 @@ SURVEY = {
         "isoformat:1",
         "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
     ),
+    # The Gemini door (2026-12-07): its OAuth is a fork of the Claude door's; same class.
+    ("clients/gemini_bridge/oauth.py", "_now"): (
+        "c",
+        "now:1",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "revoke_family"): (
+        "c",
+        "isoformat:1",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "_mint_token_pair"): (
+        "c",
+        "isoformat:4",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "_authorize_get"): (
+        "c",
+        "isoformat:1",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "_authorize_post"): (
+        "c",
+        "isoformat:2",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "_undo_refresh_if_ended"): (
+        "c",
+        "isoformat:1",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/oauth.py", "_refresh_in_place"): (
+        "c",
+        "isoformat:4",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    # The owner's command for the door's sign-ins (the Gemini door tidy-up, 2026-12-07).
+    ("clients/gemini_bridge/cli.py", "_end_unfamilied"): (
+        "c",
+        "isoformat:1",
+        "internal: tokens, expiries, audit chains, logs, daemon state, metrics, rate limits",
+    ),
+    ("clients/gemini_bridge/cli.py", "_when"): (
+        "b",
+        "strftime:1",
+        "shown to the owner: the command's list of sign-ins, in the zone owner.json names, "
+        "else UTC, the zone named above the table",
+    ),
+    ("clients/gemini_bridge/mcp_http.py", "_now_eastern"): (
+        "c",
+        "isoformat:1,now:1",
+        "internal: the door's own call audit row, stamped in Eastern (America/New_York) with its offset",
+    ),
+    ("clients/lmstudio_bridge/mcp_http.py", "_now_eastern"): (
+        "c",
+        "isoformat:1,now:1",
+        "internal: the door's own call audit row, stamped in Eastern (America/New_York) with its offset",
+    ),
     ("clients/grok_bridge/oauth.py", "_now"): (
         "c",
         "now:1",

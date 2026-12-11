@@ -48,6 +48,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -138,13 +139,51 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# ── A presented value never chooses a file ───────────────────────────────────
+# A code or access pass that a caller presents becomes a file name only when it
+# has exactly the shape this module mints; anything else (a separator, a parent
+# segment, an absolute path, a NUL, an over-long or empty value, a non-str) is
+# "not found" before any path is built. Shapes, from the minting lines:
+#   code     secrets.token_urlsafe(32)   (_authorize_post)
+#   access   secrets.token_hex(32)       (handle_token)
+# Behind that, a built path whose parent is not the storage folder, or whose
+# name is not exactly "<value>.json", is refused too. Folders are read at call
+# time (tests point them elsewhere).
+_CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
+_ACCESS_SHAPE = re.compile(r"[0-9a-f]{64}")
+
+
+def _contained(folder: Path, name: str) -> Optional[Path]:
+    """The path <folder>/<name>.json, or None unless it sits directly in folder."""
+    path = folder / f"{name}.json"
+    if path.parent != folder or path.name != f"{name}.json":
+        return None
+    return path
+
+
+def _presented_path(folder: Path, value, shape: re.Pattern) -> Optional[Path]:
+    """The storage path for a presented value, or None if it is not the shape."""
+    if type(value) is not str or shape.fullmatch(value) is None:
+        return None
+    return _contained(folder, value)
+
+
+def _minted_path(folder: Path, value) -> Path:
+    """For writers, always given a value this module minted: the containment
+    check alone, and a refused write raises (never a silent no-op)."""
+    path = _contained(folder, value) if type(value) is str else None
+    if path is None:
+        raise ValueError("refused to store a record outside its storage folder")
+    return path
+
+
 def _save_code(code: str, data: dict) -> None:
-    _write_secure(_CODES_DIR / f"{code}.json", json.dumps(data, indent=2))
+    _write_secure(_minted_path(_CODES_DIR, code), json.dumps(data, indent=2))
 
 
 def _load_code(code: str) -> Optional[dict]:
-    path = _CODES_DIR / f"{code}.json"
-    if not path.exists():
+    path = _presented_path(_CODES_DIR, code, _CODE_SHAPE)
+    if path is None or not path.exists():
         return None
     try:
         return json.loads(path.read_text())
@@ -153,18 +192,18 @@ def _load_code(code: str) -> Optional[dict]:
 
 
 def _delete_code(code: str) -> None:
-    path = _CODES_DIR / f"{code}.json"
-    if path.exists():
+    path = _presented_path(_CODES_DIR, code, _CODE_SHAPE)
+    if path is not None and path.exists():
         path.unlink()
 
 
 def _save_token(token: str, data: dict) -> None:
-    _write_secure(_TOKENS_DIR / f"{token}.json", json.dumps(data, indent=2))
+    _write_secure(_minted_path(_TOKENS_DIR, token), json.dumps(data, indent=2))
 
 
 def _load_token(token: str) -> Optional[dict]:
-    path = _TOKENS_DIR / f"{token}.json"
-    if not path.exists():
+    path = _presented_path(_TOKENS_DIR, token, _ACCESS_SHAPE)
+    if path is None or not path.exists():
         return None
     try:
         return json.loads(path.read_text())

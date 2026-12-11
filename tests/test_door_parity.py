@@ -1324,8 +1324,10 @@ MAPS = {
     "seat SEAT_NEVER_TOOLS": ("bridge/seat_identity.py", "SEAT_NEVER_TOOLS"),
     "seat SEAT_SIGNABLE_TOOLS": ("bridge/seat_identity.py", "SEAT_SIGNABLE_TOOLS"),
     "seat SEAT_ACTOR_TOOLS": ("bridge/seat_identity.py", "SEAT_ACTOR_TOOLS"),
-    "seat TOOL_CLASSES": ("bridge/seat_identity.py", "TOOL_CLASSES"),
-    "seat PROTECTED_ID_TOOLS": ("bridge/seat_identity.py", "PROTECTED_ID_TOOLS"),
+    # The guard moved to src/sovereign_stack/protected_guard.py on 2026-12-07
+    # (the Gemini door build); seat_identity re-exports it, so the literal lives there.
+    "seat TOOL_CLASSES": ("src/sovereign_stack/protected_guard.py", "TOOL_CLASSES"),
+    "seat PROTECTED_ID_TOOLS": ("src/sovereign_stack/protected_guard.py", "PROTECTED_ID_TOOLS"),
 }
 
 

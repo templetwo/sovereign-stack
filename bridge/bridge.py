@@ -3642,6 +3642,7 @@ async def approval_decide_confirm(aid: str, action: str, exp: int, sig: str):
             redirect_uri=_html.escape(row.get("redirect_uri") or ""),
             audience=_html.escape(row.get("audience") or "(default)"),
             label=_html.escape(action.capitalize()),
+            door_label=_html.escape(apg.door_label(row.get("audience"))),
         )
     )
 

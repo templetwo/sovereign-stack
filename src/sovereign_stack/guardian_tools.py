@@ -480,8 +480,9 @@ def parse_listeners(listener_lines: Iterable[str]) -> tuple[list[dict], int]:
     command is everything before the first all-digit token (the PID), the type
     is the IPv4/IPv6 token, and the address is the last ``host:port`` token
     (before ``(LISTEN)`` when present). ``[::1]`` brackets and ``%zone``
-    suffixes are stripped. Command names are lsof's own, which it truncates
-    to 9 characters (``cloudflar``, ``claude.ex``).
+    suffixes are stripped. Command names are lsof's own. The scoring probes now pass
+    ``+c 0`` so they arrive in full; older fixtures show lsof's default
+    9-character cut (``cloudflar``, ``claude.ex``).
     """
     records: list[dict] = []
     unparsed = 0
@@ -646,7 +647,11 @@ async def _status_async() -> dict:
     # zero-listeners branch is what makes it NOT MEASURED rather than a clean
     # box (HQ review F1). The exit code alone cannot tell "failed" from "no
     # match", since lsof exits 1 for both.
-    stdout, _, _ = await _run_cmd([_resolve_tool("lsof"), "-iTCP", "-sTCP:LISTEN", "-n", "-P"])
+    # "+c 0": full command names, same as the console's probe (lsof's default
+    # cuts them to 9 characters).
+    stdout, _, _ = await _run_cmd(
+        [_resolve_tool("lsof"), "-iTCP", "-sTCP:LISTEN", "-n", "-P", "+c", "0"]
+    )
     services: dict[str, bool] = {}
     for svc, args in SERVICE_PROBES:
         out, _, _ = await _run_cmd([_resolve_tool("pgrep"), *args])

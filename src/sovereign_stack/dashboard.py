@@ -683,8 +683,13 @@ def _launchctl_service_states(labels: list[str]) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     uid = os.getuid()
-    re_state = re.compile(r"^\s*state\s*=\s*(\S+)", re.MULTILINE)
+    # The state is the WHOLE value ("not running"), not its first word: the
+    # old one-word capture read "not running" as "not", so the feed said
+    # "not -> running".
+    re_state = re.compile(r"^\s*state\s*=\s*(.+?)\s*$", re.MULTILINE)
     re_pid = re.compile(r"^\s*pid\s*=\s*(\d+)", re.MULTILINE)
+    # "(never exited)" does not match, so a job that has not exited reads None.
+    re_exit = re.compile(r"^\s*last exit code\s*=\s*(-?\d+)", re.MULTILINE)
     for label in labels:
         try:
             proc = subprocess.run(
@@ -702,11 +707,72 @@ def _launchctl_service_states(labels: list[str]) -> dict[str, dict]:
             continue
         m_state = re_state.search(proc.stdout)
         m_pid = re_pid.search(proc.stdout)
+        m_exit = re_exit.search(proc.stdout)
         out[label] = {
             "state": m_state.group(1).strip().rstrip(",") if m_state else None,
             "pid": int(m_pid.group(1)) if m_pid else None,
+            "last_exit_code": int(m_exit.group(1)) if m_exit else None,
         }
     return out
+
+
+#: Labels that launchd runs on a timer, so "running" then "not running" is
+#: their normal day, not news. comms-dispatcher is the label that runs the
+#: Watchman (every 30 minutes); uncertainty and metabolize run on calendar
+#: intervals. Source: the plists' StartInterval / StartCalendarInterval
+#: (read 2026-12-10). The always-on services stay out of this set.
+PERIODIC_SERVICE_LABELS = frozenset(
+    {
+        "com.templetwo.comms-dispatcher",
+        "com.templetwo.sovereign.uncertainty",
+        "com.templetwo.sovereign.metabolize",
+    }
+)
+
+#: The two states a healthy timer job swings between.
+_PERIODIC_NORMAL_STATES = frozenset({"running", "not running"})
+
+
+def service_transition_events(
+    label: str, prev: dict, now: dict, periodic: bool | None = None
+) -> list[tuple[str, str]]:
+    """Feed events (category, message) for one label between two polls.
+
+    Always-on services: any state change or restart is shown, as before.
+    Periodic jobs: a clean "running <-> not running" swing is collapsed away
+    (it was 19 of 42 feed events in one day). A job that ENDS with a non-zero
+    exit code is never hidden: it is shown as an error, once per change.
+    """
+    if periodic is None:
+        periodic = label in PERIODIC_SERVICE_LABELS
+    short = label.split(".")[-1]
+    p_state, n_state = prev.get("state"), now.get("state")
+    state_changed = n_state != p_state
+    pid_changed = (
+        now.get("pid") is not None
+        and prev.get("pid") is not None
+        and now.get("pid") != prev.get("pid")
+    )
+    if periodic:
+        benign = {p_state, n_state} <= _PERIODIC_NORMAL_STATES
+        if state_changed and not benign:
+            # Something other than the normal swing (a label that vanished or
+            # came back): that is still news.
+            return [(CAT_DEPLOY, f"{short}: {p_state or '—'} → {n_state or '—'}")]
+        code = now.get("last_exit_code")
+        if (
+            isinstance(code, int)
+            and code != 0
+            and n_state == "not running"
+            and (state_changed or code != prev.get("last_exit_code"))
+        ):
+            return [(CAT_ERROR, f"{short} ended with exit code {code}")]
+        return []
+    if state_changed:
+        return [(CAT_DEPLOY, f"{short}: {p_state or '—'} → {n_state or '—'}")]
+    if pid_changed:
+        return [(CAT_DEPLOY, f"{short} restarted: pid {prev.get('pid')} → {now.get('pid')}")]
+    return []
 
 
 # ── Source readers (pure: take a path, return events) ───────────────────────

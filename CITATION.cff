@@ -13,8 +13,8 @@ repository-code: "https://github.com/templetwo/sovereign-stack"
 url: "https://thetempleoftwo.com"
 license: PolyForm-Noncommercial-1.0.0
 license-url: "https://github.com/templetwo/sovereign-stack/blob/main/LICENSE"
-version: 2.0.3
-date-released: 2026-12-05
+version: 2.1.0
+date-released: 2026-12-11
 abstract: "A long-term record a person keeps on their own Mac, that the AI models they work with can arrive at, read and write to; with its HTTP bridge. Source-available under the PolyForm Noncommercial License 1.0.0."
 keywords:
   - source-available

@@ -159,6 +159,53 @@ except Exception as _claude_e:
     CLAUDE_MANIFEST = None
     logging.getLogger("sovereign-stack-sse").warning("Claude bridge not loaded: %s", _claude_e)
 
+# Gemini door — ringed, Streamable HTTP, OAuth 2.1 with the owner's tap
+# (2026-12-07). Independently importable; failure disables only this door.
+try:
+    from gemini_bridge import mcp_http as _gemini_mcp
+    from gemini_bridge import oauth as _gemini_oauth
+    from gemini_bridge.manifest import manifest as _gemini_manifest
+
+    _GEMINI_BRIDGE_ENABLED = True
+except Exception as _gemini_e:
+    # Broad by design, as for the Claude bridge: a side-effect failure at
+    # import must disable this door, never the whole SSE server.
+    _GEMINI_BRIDGE_ENABLED = False
+    _gemini_mcp = None
+    _gemini_oauth = None
+    _gemini_manifest = None
+    logging.getLogger("sovereign-stack-sse").warning("Gemini door not loaded: %s", _gemini_e)
+
+# LM Studio door: read-only, one static key in an Authorization header
+# (2026-12-11). Independently importable; failure disables only this door.
+try:
+    from lmstudio_bridge import mcp_http as _lmstudio_mcp
+    from lmstudio_bridge.manifest import manifest as _lmstudio_manifest
+
+    _LMSTUDIO_DOOR_ENABLED = True
+except Exception as _lmstudio_e:
+    _LMSTUDIO_DOOR_ENABLED = False
+    _lmstudio_mcp = None
+    _lmstudio_manifest = None
+    logging.getLogger("sovereign-stack-sse").warning("LM Studio door not loaded: %s", _lmstudio_e)
+
+# Every discovery form a client may try FIRST must answer 200, because
+# Google's client uses the first answer it gets, even an error (Google's own
+# documentation). Google's style appends the well-known to the issuer path; the
+# spec's style inserts it before the path.
+_GEMINI_AS_META_PATHS = (
+    "/gemini/.well-known/oauth-authorization-server",
+    "/gemini/.well-known/openid-configuration",
+    "/.well-known/oauth-authorization-server/gemini",
+    "/.well-known/openid-configuration/gemini",
+)
+_GEMINI_PR_META_PATHS = (
+    "/gemini/.well-known/oauth-protected-resource",
+    "/gemini/mcp/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/gemini/mcp",
+    "/.well-known/oauth-protected-resource/gemini",
+)
+
 # Root-level well-known paths (RFC 8414 §3.1 / RFC 9728 §3.1 path-insertion
 # forms) that MCP clients probe for the claude bridge. Answering every
 # discovery shape with a definitive 200 is the #4030 retry-loop hardening.
@@ -453,6 +500,49 @@ def _claude_rate_ok(ip: str, path: str) -> bool:
     if path == "/claude/mcp":
         return _bucket_ok(_claude_mcp_buckets, ip, _CLAUDE_MCP_BURST, _CLAUDE_MCP_REFILL_PER_SEC)
     return _bucket_ok(_claude_oauth_buckets, ip, _CLAUDE_OAUTH_BURST, _CLAUDE_OAUTH_REFILL_PER_SEC)
+
+
+# Gemini-door rate limits, shaped like the Claude door's and with its numbers.
+# Set by: this build, copied from the Claude buckets above. Why: the MCP route
+# is one POST per tool call (generous); OAuth and discovery are a handful per
+# sign-in (strict). Measured from: not measured for Gemini (no live client
+# yet); the Claude door has run with them since July. Reached: 429 with
+# Retry-After, logged at WARNING with the IP and path.
+_GEMINI_MCP_BURST = float(os.environ.get("GEMINI_MCP_BURST", "30"))
+_GEMINI_MCP_REFILL_PER_SEC = float(os.environ.get("GEMINI_MCP_PER_MIN", "120")) / 60.0
+_GEMINI_OAUTH_BURST = float(os.environ.get("GEMINI_OAUTH_BURST", "10"))
+_GEMINI_OAUTH_REFILL_PER_SEC = float(os.environ.get("GEMINI_OAUTH_PER_MIN", "30")) / 60.0
+_gemini_mcp_buckets: dict[str, tuple[float, float]] = {}
+_gemini_oauth_buckets: dict[str, tuple[float, float]] = {}
+
+
+def _gemini_rate_ok(ip: str, path: str) -> bool:
+    if path == "/gemini/mcp":
+        return _bucket_ok(_gemini_mcp_buckets, ip, _GEMINI_MCP_BURST, _GEMINI_MCP_REFILL_PER_SEC)
+    return _bucket_ok(_gemini_oauth_buckets, ip, _GEMINI_OAUTH_BURST, _GEMINI_OAUTH_REFILL_PER_SEC)
+
+
+# LM Studio door rate limit. Set by: this build, copied from the Gemini door's
+# MCP numbers. Why: one POST per tool call, a small local model calls a few
+# tools per turn; 30 burst and 120 a minute is far above that. Measured from:
+# not measured (no live client yet). Keyed by the forwarded client address,
+# else the peer address, so the house network is limited too. Reached: 429
+# with Retry-After, logged at WARNING with the key and path.
+_LMSTUDIO_MCP_BURST = float(os.environ.get("LMSTUDIO_MCP_BURST", "30"))
+_LMSTUDIO_MCP_REFILL_PER_SEC = float(os.environ.get("LMSTUDIO_MCP_PER_MIN", "120")) / 60.0
+_lmstudio_mcp_buckets: dict[str, tuple[float, float]] = {}
+
+
+def _is_lmstudio_path(path: str) -> bool:
+    return path.startswith("/lmstudio/")
+
+
+def _is_gemini_path(path: str) -> bool:
+    return (
+        path.startswith("/gemini/")
+        or path in _GEMINI_AS_META_PATHS
+        or path in _GEMINI_PR_META_PATHS
+    )
 
 
 async def _send_429(send) -> None:
@@ -887,6 +977,44 @@ class SovereignAsgiMiddleware:
                 await _send_429(send)
                 return
 
+        # Gemini-door rate limit (all methods, its own buckets).
+        if scope.get("type") == "http" and _is_gemini_path(path):
+            client_ip = _public_ip(scope)
+            if client_ip and not _gemini_rate_ok(client_ip, path):
+                logger.warning(f"429 gemini-door rate limit for {client_ip} on {path}")
+                await _send_429(send)
+                return
+
+        # LM Studio door rate limit (all methods, its own buckets).
+        if scope.get("type") == "http" and _is_lmstudio_path(path):
+            lm_key = _lmstudio_mcp.rate_key(scope) if _LMSTUDIO_DOOR_ENABLED else None
+            if lm_key and not _bucket_ok(
+                _lmstudio_mcp_buckets,
+                lm_key,
+                _LMSTUDIO_MCP_BURST,
+                _LMSTUDIO_MCP_REFILL_PER_SEC,
+            ):
+                logger.warning(f"429 lmstudio-door rate limit for {lm_key} on {path}")
+                await _send_429(send)
+                return
+
+        if (
+            scope.get("type") == "http"
+            and _LMSTUDIO_DOOR_ENABLED
+            and path == "/lmstudio/mcp"
+            and method in ("POST", "GET", "HEAD", "DELETE")
+        ):
+            await _lmstudio_mcp.handle_lmstudio_mcp(scope, receive, send)
+            return
+
+        if (
+            scope.get("type") == "http"
+            and _GEMINI_BRIDGE_ENABLED
+            and _is_gemini_path(path)
+            and await _route_gemini(scope, receive, send, path, method)
+        ):
+            return
+
         if scope["type"] == "http" and path == "/messages" and method == "POST":
             # GHSA-jpw9-pfvf-9f58: door first, then session→principal binding.
             verdict = _messages_verdict(scope)
@@ -1054,6 +1182,48 @@ class SovereignAsgiMiddleware:
             await self.app(scope, receive, send)
 
 
+async def _route_gemini(scope, receive, send, path: str, method: str) -> bool:
+    """Serve a /gemini path if it is one of the door's routes; True if served.
+    Anything else under /gemini/ (for example /gemini/sse: no SSE transport is
+    built) falls through to Starlette and answers 404; /gemini/info is a
+    Starlette route."""
+    if path == "/gemini/mcp" and method in ("POST", "GET", "HEAD", "DELETE"):
+        await _gemini_mcp.handle_gemini_mcp(scope, receive, send)
+    elif path == "/gemini/oauth/authorize/status" and method == "GET":
+        await _gemini_oauth.handle_gemini_oauth_authorize_status(scope, receive, send)
+    elif path == "/gemini/oauth/authorize" and method in ("GET", "POST"):
+        await _gemini_oauth.handle_authorize(scope, receive, send)
+    elif path == "/gemini/oauth/token" and method == "POST":
+        await _gemini_oauth.handle_token(scope, receive, send)
+    elif path == "/gemini/oauth/register" and method == "POST":
+        await _gemini_oauth.handle_register(scope, receive, send)
+    elif path == "/gemini/oauth/revoke" and method == "POST":
+        await _gemini_oauth.handle_revoke(scope, receive, send)
+    elif path in _GEMINI_AS_META_PATHS and method == "GET":
+        await _gemini_oauth.handle_authorization_server_metadata(scope, receive, send)
+    elif path in _GEMINI_PR_META_PATHS and method == "GET":
+        await _gemini_oauth.handle_protected_resource_metadata(scope, receive, send)
+    else:
+        return False
+    return True
+
+
+async def gemini_bridge_info(request: Request) -> JSONResponse:
+    """Door manifest: what /gemini/mcp serves and the protected mode in force."""
+    if not _GEMINI_BRIDGE_ENABLED:
+        return JSONResponse({"error": "Gemini door not loaded"}, status_code=503)
+    return JSONResponse(_gemini_manifest())
+
+
+async def lmstudio_door_info(request: Request) -> JSONResponse:
+    """Door manifest: what /lmstudio/mcp serves. Without a valid key it answers
+    401 with the door's name and that a key is required, and nothing else."""
+    if not _LMSTUDIO_DOOR_ENABLED:
+        return JSONResponse({"error": "LM Studio door not loaded"}, status_code=503)
+    status, body = _lmstudio_mcp.info_answer(request.scope)
+    return JSONResponse(body, status_code=status)
+
+
 async def bridge_info(request: Request) -> JSONResponse:
     """Bridge manifest — what's exposed on /openai/sse."""
     if not _BRIDGE_ENABLED:
@@ -1103,6 +1273,18 @@ async def _lifespan(app):
                 logger.info("claude bridge streamable-http session manager started")
             except Exception as exc:
                 logger.warning("claude session manager failed to start (non-fatal): %s", exc)
+        if _GEMINI_BRIDGE_ENABLED:
+            try:
+                await stack.enter_async_context(_gemini_mcp.session_manager.run())
+                logger.info("gemini door streamable-http session manager started")
+            except Exception as exc:
+                logger.warning("gemini session manager failed to start (non-fatal): %s", exc)
+        if _LMSTUDIO_DOOR_ENABLED:
+            try:
+                await stack.enter_async_context(_lmstudio_mcp.session_manager.run())
+                logger.info("lmstudio door streamable-http session manager started")
+            except Exception as exc:
+                logger.warning("lmstudio session manager failed to start (non-fatal): %s", exc)
         try:
             from .scribe.resident import ensure_resident_scribe
 
@@ -1124,6 +1306,8 @@ _inner_app = Starlette(
         Route("/openai/info", bridge_info, methods=["GET"]),
         Route("/grok/info", grok_bridge_info, methods=["GET"]),
         Route("/claude/info", claude_bridge_info, methods=["GET"]),
+        Route("/gemini/info", gemini_bridge_info, methods=["GET"]),
+        Route("/lmstudio/info", lmstudio_door_info, methods=["GET"]),
     ],
     lifespan=_lifespan,
 )

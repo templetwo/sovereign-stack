@@ -637,7 +637,9 @@ function renderHeaderStats(snapshot) {
 }
 
 function animateCountUp(setter, target, duration = 1400) {
-  if (prefersReducedMotion() || target <= 0) { setter(target); return; }
+  // Console V3 (S6): the observatory never animates initial data, so there
+  // the count is set at once; the classic layout counts up as before.
+  if (prefersReducedMotion() || target <= 0 || document.documentElement.getAttribute('data-layout') === 'observatory') { setter(target); return; }
   const start = performance.now();
   function step(ts) {
     const p = Math.min(1, (ts - start) / duration);
@@ -1254,6 +1256,9 @@ function renderActivity(snapshot) {
       const slug = CAT_CLASS_SLUG[ev.catU] || 'unknown';
       const isNew = state.newRowUntil.has(ev.ts) && state.newRowUntil.get(ev.ts) > uiNowMs;
       const row = el('li', 'feed-row bl-' + slug + (isNew ? ' is-new' : ''));
+      // Console V3 (S6): the event's own stamp, so the observatory can fade in
+      // only rows newer than any it had seen. Drawn nowhere.
+      if (ev.ts != null) row.dataset.ts = String(ev.ts);
       const main = el('div', 'feed-main');
       main.append(
         el('span', 'feed-time', ev.tsMs ? fmtFeedTime(ev.tsMs) : (ev.time || '')),
@@ -1965,12 +1970,12 @@ function renderGovernance(snapshot) {
   const pr = gov.proposals || {};
   const po = gov.policies || {};
   const head = [];
-  if (pr.status === 'measured') head.push(`${pr.total_pending} waiting · ${pr.total_claim_bearing} claim-bearing`);
+  if (pr.status === 'measured') head.push(`${pr.total_pending} proposals in queues · ${pr.total_claim_bearing} claim-bearing`);
   if (po.status === 'measured') head.push(`${po.active_count} policies`);
   setPanelAge(note, gov, head.join(' · '));
   body.replaceChildren();
 
-  body.appendChild(govLine('gov-sub', 'PROPOSALS WAITING'));
+  body.appendChild(govLine('gov-sub', 'PROPOSALS SITTING IN QUEUES'));
   if (pr.status !== 'measured') {
     body.appendChild(govLine('panel-missing', `source unavailable — ${pr.reason || 'proposal queues not readable'}`));
   } else {
@@ -2177,6 +2182,9 @@ const hq = {
   lastPosted: null, refitPending: false, refitForce: false, forcedThisFrame: false,
   // The latest GET /hq/status (Studio-only), or null when it failed this poll.
   status: null,
+  // Console V3: true once the terminal has been fitted to a drawn box (its
+  // grid is a measured size). Read only by the observatory's input guard.
+  fittedDrawn: false,
   noteSetAt: 0,  // when hqNote last wrote the panel note (Date.now())
 };
 
@@ -2190,6 +2198,15 @@ const hq = {
 // (Focus toggle, a click into the terminal).
 function hqPostSize(force) {
   if (!hq.running || !hq.term) return false;
+  // Console V3 (observatory only): a terminal that is not drawn (another view
+  // chosen, or a screen 900 px wide or under) has no size to give the shared
+  // session. Its cols/rows are what it was last fitted to, or xterm's default
+  // if it never was, and the resume and window-focus posts would send that.
+  // The classic layout always draws the terminal and is left as it was.
+  if (document.documentElement.getAttribute('data-layout') === 'observatory') {
+    const host = $('hq-term');
+    if (!host || !host.clientWidth || !host.clientHeight) return false;
+  }
   if (!force && !document.hasFocus()) return false;
   const size = { cols: hq.term.cols, rows: hq.term.rows };
   const last = hq.lastPosted;
@@ -2227,6 +2244,7 @@ function hqRefit(force) {
     const host = $('hq-term');
     if (!host || !host.clientWidth || !host.clientHeight) return;
     hq.fit.fit();
+    hq.fittedDrawn = true;
     hqPostSize(f);
   });
 }
@@ -2249,7 +2267,7 @@ function hqSetFocus(on) {
   // if it already has focus, post here.
   requestAnimationFrame(() => {
     const host = $('hq-term');
-    if (hq.fit && host && host.clientWidth && host.clientHeight) hq.fit.fit();
+    if (hq.fit && host && host.clientWidth && host.clientHeight) { hq.fit.fit(); hq.fittedDrawn = true; }
     if (!hq.term) return;
     if (document.activeElement === hq.term.textarea) hqPostSize(true);
     else hq.term.focus();
@@ -2391,8 +2409,41 @@ async function hqOpenStream() {
   hq.es = es;
 }
 
+// Everything xterm hands the page as input: keystrokes, pastes, and its own
+// automatic answers to terminal queries in the session's output (cursor
+// position, device attributes). All of it goes to the SHARED session.
+// Console V3 (observatory only; review round 1 follow-up, F5): a terminal
+// whose grid was never fitted to a drawn box (a window 900 px wide or under,
+// or a load that opened on another view) sends nothing: its answers would
+// describe a size nobody measured, and nothing can be typed into it. Once it
+// has been fitted it behaves as classic's does, also while a view hides it
+// (it may be the only viewer, and its grid is right). Classic is unchanged.
+function hqOnData(data) {
+  if (!hq.running) return;
+  if (!hq.fittedDrawn && document.documentElement.getAttribute('data-layout') === 'observatory') return;
+  hq.pending += data;
+  hqFlushInput();
+}
+
 async function hqStart() {
   if (!hq.term) return;
+  // Console V3 (observatory only): the session starts at the size this page
+  // sends, and a terminal that is not drawn (another view, or a window 900 px
+  // wide or under) has never been measured: its cols/rows are xterm's default.
+  // So the observatory starts HQ only from a drawn terminal, fitted first, and
+  // otherwise says on the page where HQ is started. The classic layout always
+  // draws the terminal and is left as it was.
+  if (document.documentElement.getAttribute('data-layout') === 'observatory') {
+    const host = $('hq-term');
+    const held = $('obs-hq-start-held');
+    if (!host || !host.clientWidth || !host.clientHeight) {
+      if (held) held.hidden = false;
+      hqNote('not started here: the terminal is not drawn in this view');
+      return;
+    }
+    if (held) held.hidden = true;
+    if (hq.fit) { hq.fit.fit(); hq.fittedDrawn = true; }
+  }
   const cols = hq.term.cols, rows = hq.term.rows;
   const res = await hqPostWithRetry('/hq/start', { cols, rows });
   if (!res || !res.ok) {
@@ -2506,12 +2557,11 @@ function initHqPanel() {
     hq.term.loadAddon(hq.fit);
   }
   hq.term.open(host);
-  if (hq.fit) hq.fit.fit();
-  hq.term.onData((data) => {
-    if (!hq.running) return;
-    hq.pending += data;
-    hqFlushInput();
-  });
+  if (hq.fit) {
+    hq.fit.fit();
+    if (host.clientWidth && host.clientHeight) hq.fittedDrawn = true;
+  }
+  hq.term.onData(hqOnData);
   // Focus key, intercepted before xterm turns it into bytes for the shell.
   hq.term.attachCustomKeyEventHandler((ev) => {
     if (hqIsFocusKey(ev)) {
@@ -2763,7 +2813,7 @@ function renderHqPanel(snapshot) {
 // labelled open threads (design A3).
 const ATT_SOURCES = [
   ['thread', 'open threads'], ['watchman', 'watchman'], ['honk', 'honk signals (ledger)'],
-  ['proposal', 'proposals'], ['guardian', 'guardian'], ['halt', 'halts'], ['decision', 'decisions'],
+  ['proposal', 'proposal alerts (unacknowledged signals)'], ['guardian', 'guardian'], ['halt', 'halts'], ['decision', 'decisions'],
 ];
 
 function attSeg(cls, before, strong, after) {
@@ -3056,6 +3106,9 @@ async function poll() {
     status.className = '';
     status.textContent = `live · last snapshot ${fmtClock(snapshot.timestamp)} · polling /snapshot.json every 3s`;
     state.lastPollAt = Date.now();
+    // Console V3: the observatory (observatory.js) draws from this same
+    // snapshot (state.lastSnapshot) when told; it never fetches on its own.
+    document.dispatchEvent(new CustomEvent('console:poll', { detail: { ok: true } }));
   } catch (err) {
     status.className = 'is-err';
     status.textContent = `poll error · ${err.message} · retrying`;
@@ -3073,6 +3126,7 @@ async function poll() {
     // Same rule for the panel note; the terminal itself is left alone.
     const hqNoteEl = $('hq-note');
     if (hqNoteEl) { hqNoteEl.textContent = 'console unreachable'; hqNoteEl.classList.add('is-muted'); }
+    document.dispatchEvent(new CustomEvent('console:poll', { detail: { ok: false } }));
   } finally {
     pollInFlight = false;
     schedulePoll();

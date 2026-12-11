@@ -1,7 +1,7 @@
 {
   "manifest_schema_version": 1,
-  "version": "2.0.3",
-  "source_commit": "f365c8d5296e4c3f8b6342111fae9a7be08a6218",
+  "version": "2.1.0",
+  "source_commit": "9363f0781633934d42ed6656058620d10500f47b",
   "working_tree_dirty": true,
   "tools_count": 40,
   "tools": [
@@ -46,5 +46,5 @@
     "triage_threads",
     "where_did_i_leave_off"
   ],
-  "tests_collected": 4784
+  "tests_collected": 7860
 }

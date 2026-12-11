@@ -290,10 +290,16 @@ def _http_probe(url: str, timeout: float = 2.0) -> dict:
 def _launchctl_print_text(label: str) -> str | None:
     """
     Run `launchctl print gui/<uid>/<label>` and return stdout, or None if
-    the service isn't loaded.
+    the service isn't loaded or can't be read. `launchctl` exists only on
+    macOS: on another system (or when the call times out) the program is
+    missing or fails, and that is "not readable", the same answer as
+    `dashboard._launchctl_service_states` gives for the same errors.
     """
     uid = os.getuid()
-    proc = _run(["launchctl", "print", f"gui/{uid}/{label}"], timeout=3.0)
+    try:
+        proc = _run(["launchctl", "print", f"gui/{uid}/{label}"], timeout=3.0)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
     if proc.returncode != 0:
         return None
     return proc.stdout
@@ -583,7 +589,17 @@ class ActionResult:
 
 
 def _action(label: str, args: list[str], action_name: str, name: str) -> ActionResult:
-    proc = _run(args, timeout=10.0)
+    try:
+        proc = _run(args, timeout=10.0)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
+        # No `launchctl` on this system, or it did not answer: a failed
+        # action with the reason, never an exception into the caller.
+        return ActionResult(
+            name=name,
+            action=action_name,
+            ok=False,
+            stderr=f"launchctl could not be run: {type(exc).__name__}",
+        )
     return ActionResult(
         name=name,
         action=action_name,

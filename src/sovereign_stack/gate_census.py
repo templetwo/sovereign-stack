@@ -64,6 +64,7 @@ _QUEUE_GLOB = "*/pending_writes"
 _DIR_TO_SOURCE = {
     "openai_bridge": "openai",
     "grok_bridge": "grok",
+    "gemini_bridge": "gemini",
 }
 
 # Who each status is waiting on. Read from data, but labelled from here; an

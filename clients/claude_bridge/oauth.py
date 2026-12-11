@@ -70,6 +70,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -250,9 +251,40 @@ async def _bridge_approval_request(
     )
 
 
+# An approval id goes into the PATH of a loopback call sent with the master
+# pass, so a presented id must never be able to add, climb or alter a path
+# segment. The bridge mints "apr_" + secrets.token_urlsafe(24) (36 characters
+# of [A-Za-z0-9_-], bridge/approval_gate.py create_approval). This check is the
+# bridge's character class with a length ceiling rather than the exact shape,
+# because existing tests present ids of another shape ("aid-" + 16 characters
+# at most) and expect them to reach the bridge. The ceiling, 64, is set from
+# those two measured lengths (36 minted, 20 in tests) with headroom; anything
+# longer is refused.
+#
+# THE CHARACTER CLASS AND THE CEILING ARE WHAT KEEP THE LOOPBACK CALL ON THE
+# STATUS ROUTE. The encoding below (quote with no safe characters) is a second
+# line only and is NOT enough by itself. Measured 2026-12-07 with the installed
+# httpx 0.28.1 / uvicorn 0.40.0 / starlette 0.52.1: httpx removes dot segments
+# (".." -> /api/approval) and uvicorn decodes %2F to "/" before routing.
+# Never remove or loosen this check to allow a dot, a slash or a percent sign.
+_APPROVAL_ID_SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# The bridge's own answer for an id it does not know (approval_gate.status_approval).
+_UNKNOWN_APPROVAL_STATUS = {"status": "expired", "failure_class": "approval_expired"}
+
+
+def _approval_id_segment_ok(aid) -> bool:
+    return isinstance(aid, str) and _APPROVAL_ID_SEGMENT.fullmatch(aid) is not None
+
+
 async def _bridge_approval_status(aid: str) -> dict | None:
-    """GET /api/approval/status/{aid} — read-only, no flip, no mint."""
-    return await _bridge_call("GET", f"/api/approval/status/{urllib.parse.quote(aid)}")
+    """GET /api/approval/status/{aid} — read-only, no flip, no mint.
+
+    A value outside the approval-id segment shape makes no loopback call and
+    is answered as the bridge answers an unknown id. That check, not the
+    encoding, is what keeps the call on this route (see _APPROVAL_ID_SEGMENT)."""
+    if not _approval_id_segment_ok(aid):
+        return dict(_UNKNOWN_APPROVAL_STATUS)
+    return await _bridge_call("GET", f"/api/approval/status/{urllib.parse.quote(aid, safe='')}")
 
 
 async def _bridge_approval_confirm(aid: str) -> dict | None:
@@ -424,13 +456,49 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# ── A presented value never chooses a file ───────────────────────────────────
+# A code or pass that a caller presents becomes a file name only when it has
+# exactly the shape this module mints; anything else (a separator, a parent
+# segment, an absolute path, a NUL, an over-long or empty value, a non-str) is
+# "not found" before any path is built. Shapes, from the minting lines:
+#   code     secrets.token_urlsafe(32)          (_authorize_post)
+#   access   secrets.token_hex(32)              (_mint_token_pair)
+#   refresh  "cbr_" + secrets.token_urlsafe(32) (_mint_token_pair)
+# Behind that, a built path whose parent is not the storage folder, or whose
+# name is not exactly "<value>.json", is refused too. Folders are read at call
+# time (tests point them elsewhere).
+_CODE_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
+_ACCESS_SHAPE = re.compile(r"[0-9a-f]{64}")
+_REFRESH_SHAPE = re.compile(r"cbr_[A-Za-z0-9_-]{43}")
+
+
+def _contained(folder: Path, name: str) -> Path | None:
+    """The path <folder>/<name>.json, or None unless it sits directly in folder."""
+    path = folder / f"{name}.json"
+    if path.parent != folder or path.name != f"{name}.json":
+        return None
+    return path
+
+
+def _presented_path(folder: Path, value, shape: re.Pattern) -> Path | None:
+    """The storage path for a presented value, or None if it is not the shape."""
+    if type(value) is not str or shape.fullmatch(value) is None:
+        return None
+    return _contained(folder, value)
+
+
 def _save_code(code: str, data: dict) -> None:
-    _write_secure(_CODES_DIR / f"{code}.json", json.dumps(data, indent=2))
+    # Always given a code this module minted; the containment check alone,
+    # and a refused write raises (never a silent no-op).
+    path = _contained(_CODES_DIR, code) if type(code) is str else None
+    if path is None:
+        raise ValueError("refused to store a code outside the codes folder")
+    _write_secure(path, json.dumps(data, indent=2))
 
 
 def _load_code(code: str) -> dict | None:
-    path = _CODES_DIR / f"{code}.json"
-    if not path.exists():
+    path = _presented_path(_CODES_DIR, code, _CODE_SHAPE)
+    if path is None or not path.exists():
         return None
     try:
         return json.loads(path.read_text())
@@ -441,8 +509,8 @@ def _load_code(code: str) -> dict | None:
 
 
 def _delete_code(code: str) -> None:
-    path = _CODES_DIR / f"{code}.json"
-    if path.exists():
+    path = _presented_path(_CODES_DIR, code, _CODE_SHAPE)
+    if path is not None and path.exists():
         path.unlink()
 
 
@@ -494,18 +562,26 @@ def _delete_approval(aid: str) -> None:
         path.unlink()
 
 
-def _token_path(kind: str, token: str) -> Path:
-    base = _TOKENS_DIR if kind == "access" else _REFRESH_DIR
-    return base / f"{token}.json"
+def _token_path(kind: str, token: str) -> Path | None:
+    """The storage path for a pass, or None when `token` is not the shape this
+    module mints for that kind (see _presented_path)."""
+    if kind == "access":
+        return _presented_path(_TOKENS_DIR, token, _ACCESS_SHAPE)
+    return _presented_path(_REFRESH_DIR, token, _REFRESH_SHAPE)
 
 
 def _save_record(kind: str, token: str, data: dict) -> None:
-    _write_secure(_token_path(kind, token), json.dumps(data, indent=2))
+    # The refresh route re-saves at the presented pass's path, so this goes
+    # through the full check; a refused write raises (never a silent no-op).
+    path = _token_path(kind, token)
+    if path is None:
+        raise ValueError(f"refused to store a {kind} record under a value of the wrong shape")
+    _write_secure(path, json.dumps(data, indent=2))
 
 
 def _load_record(kind: str, token: str) -> dict | None:
     path = _token_path(kind, token)
-    if not path.exists():
+    if path is None or not path.exists():
         return None
     try:
         return json.loads(path.read_text())
@@ -783,7 +859,9 @@ def load_valid_access(token: str) -> dict | None:
     if data.get("token_type") != "access" or data.get("substrate") != SUBSTRATE:
         return None
     if _expired(data):
-        _token_path("access", token).unlink(missing_ok=True)
+        path = _token_path("access", token)
+        if path is not None:
+            path.unlink(missing_ok=True)
         return None
     if _normalize_resource(data.get("audience", "")) != _normalize_resource(CANONICAL_RESOURCE):
         logger.warning("OAuth: access token refused — audience mismatch")
@@ -1502,6 +1580,10 @@ async def handle_claude_oauth_authorize_status(scope, receive, send) -> None:
     aid = _q(scope).get("approval_id", "")
     if not aid:
         await _send_json(send, 400, {"error": "approval_id required"})
+        return
+    if not _approval_id_segment_ok(aid):
+        # Answered as an unknown id is answered, with no loopback call.
+        await _send_json(send, 200, {"status": _UNKNOWN_APPROVAL_STATUS["status"]})
         return
     body = await _bridge_approval_status(aid)
     if body is None:
