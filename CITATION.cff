@@ -6,6 +6,7 @@ authors:
   - family-names: Vasquez
     given-names: Anthony J.
     suffix: Sr.
+    orcid: "https://orcid.org/0009-0000-6440-1506"
     affiliation: "Temple of Two / AV Family Enterprise LLC"
   - name: "Claude — co-authoring instances across the Claude 4 and Claude 5 model families"
     affiliation: The Temple of Two

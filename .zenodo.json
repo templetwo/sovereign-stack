@@ -1,0 +1,26 @@
+{
+  "title": "Sovereign Stack: persistent memory, governance, and continuity architecture for human-AI relational research",
+  "upload_type": "software",
+  "description": "A long-term record a person keeps on their own Mac, that the AI models they work with can arrive at, read and write to; with its HTTP bridge. Source-available under the PolyForm Noncommercial License 1.0.0.",
+  "creators": [
+    {
+      "name": "Vasquez, Anthony J., Sr.",
+      "orcid": "0009-0000-6440-1506",
+      "affiliation": "Temple of Two / AV Family Enterprise LLC"
+    },
+    {
+      "name": "Claude — co-authoring instances across the Claude 4 and Claude 5 model families",
+      "affiliation": "The Temple of Two"
+    }
+  ],
+  "license": "polyform-noncommercial-1.0.0",
+  "version": "2.0.3",
+  "keywords": [
+    "source-available",
+    "human-AI collaboration",
+    "persistent memory",
+    "Model Context Protocol",
+    "relational research",
+    "AI continuity"
+  ]
+}
