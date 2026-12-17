@@ -19,11 +19,12 @@ Thank you for your interest in contributing to Sovereign Stack!
 git clone https://github.com/templetwo/sovereign-stack.git
 cd sovereign-stack
 
-# Install in development mode
-pip install -e .
+# Make the environment and install in development mode
+python3.12 -m venv venv
+./venv/bin/pip install -e ".[dev,bridge]"
 
-# Run tests
-python tests/test_integration.py
+# Run both test suites (the Stack's and the bridge's)
+make test-all
 ```
 
 ---
@@ -44,7 +45,7 @@ python tests/test_integration.py
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/your-feature`)
 3. Make your changes
-4. Run tests (`python tests/test_integration.py`)
+4. Run tests (`make test-all`)
 5. Commit with a clear message
 6. Push and open a Pull Request
 

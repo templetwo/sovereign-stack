@@ -4,11 +4,14 @@
 > count, version, date and "NEW" in it is as of when that line was written, not
 > now. Where it disagrees with the code, the code wins: `my_toolkit()` lists the
 > live tools, and the README's generated block carries the current version and
-> tool count. Two things on this page are superseded outright: the licence
+> tool count. Three things on this page are superseded outright: the licence
 > section (the repository is under PolyForm Noncommercial 1.0.0 since
-> 2026-12-01; see [../LICENSE](../LICENSE) and [../NOTICE](../NOTICE)), and the
+> 2026-12-01; see [../LICENSE](../LICENSE) and [../NOTICE](../NOTICE)), the
 > pointer to a separate bridge repository (the bridge now lives in
-> [../bridge/](../bridge/)).
+> [../bridge/](../bridge/)), and the links to QUICKSTART.md as the complete
+> setup guide (since 2026-12-17 [../QUICKSTART.md](../QUICKSTART.md) is a short
+> quick start that follows the README; the one these links meant is kept at
+> [historical/QUICKSTART-2026-02.md](historical/QUICKSTART-2026-02.md)).
 
 # Sovereign Stack
 

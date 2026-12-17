@@ -15,7 +15,7 @@ keywords = [
     "local-ai", "mlx", "lm-studio", "spiral-protocol",
 ]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: Other/Proprietary License",
