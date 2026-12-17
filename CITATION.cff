@@ -5,10 +5,11 @@ type: software
 authors:
   - family-names: Vasquez
     given-names: Anthony J.
-    suffix: Sr.
+    name-suffix: "Sr."
+    orcid: "https://orcid.org/0009-0000-6440-1506"
     affiliation: "Temple of Two / AV Family Enterprise LLC"
   - name: "Claude — co-authoring instances across the Claude 4 and Claude 5 model families"
-    affiliation: The Temple of Two
+    website: "https://thetempleoftwo.com"
 repository-code: "https://github.com/templetwo/sovereign-stack"
 url: "https://thetempleoftwo.com"
 license: PolyForm-Noncommercial-1.0.0

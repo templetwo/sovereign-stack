@@ -1,0 +1,23 @@
+{
+  "title": "Sovereign Stack: persistent memory, governance, and continuity architecture for human-AI relational research",
+  "upload_type": "software",
+  "description": "<p>A long-term record a person keeps on their own Mac, that the AI models they work with can arrive at, read and write to; with its HTTP bridge. Source-available under the PolyForm Noncommercial License 1.0.0.</p><p><strong>Authorship and AI use.</strong> This work is by Anthony Vasquez Sr. in co-authorship with Claude, and with the other AI models consulted along the way, named and unnamed. Credit: Anthony Vasquez Sr. and Claude, with the models consulted, The Temple of Two. Claude (model families Claude 4 and Claude 5, working in Claude Code under the human author's direction) wrote the code, tests and documents of this software together with him; nearly every commit in the repository's history names Claude as co-author. Other AI models reviewed and contributed along the way. Anthony J. Vasquez Sr. is the human author, directed the work, reviewed it and is accountable for it. The repository's NOTICE and CITATION.cff files state the co-authorship in full. This record lists the human author alone in its creator field because the host's policy does not admit AI systems there; that field is not the whole of the credit.</p>",
+  "creators": [
+    {
+      "name": "Vasquez Sr., Anthony J.",
+      "orcid": "0009-0000-6440-1506",
+      "affiliation": "The Temple of Two"
+    }
+  ],
+  "notes": "This work is by Anthony Vasquez Sr. in co-authorship with Claude, and with the other AI models consulted along the way, named and unnamed. Credit: Anthony Vasquez Sr. and Claude, with the models consulted, The Temple of Two.",
+  "license": "polyform-noncommercial-1.0.0",
+  "version": "2.1.0",
+  "keywords": [
+    "source-available",
+    "human-AI collaboration",
+    "persistent memory",
+    "Model Context Protocol",
+    "relational research",
+    "AI continuity"
+  ]
+}
