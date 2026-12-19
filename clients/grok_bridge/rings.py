@@ -37,7 +37,14 @@ RING_2_ENABLED: bool = True  # flipped by Anthony after first-touch verification
 # heartbeat: the owner's ruling R15 A (2026-12-01), so this seat can reach the
 #   knock. Added here and on the OpenAI door's Ring 1, not to CANONICAL_RING_1,
 #   which is also the Antigravity door's; the ruling names only these two.
-RING_1_TOOLS: frozenset[str] = CANONICAL_RING_1 | frozenset({"grok_welcome", "heartbeat"})
+# spiral_inherit is REMOVED here (HQ, the hardening of 2026-12-18): its handler
+#   opens a fresh spiral and saves it over the house's own, so it is a write,
+#   not a read. The house refuses it to local seats as a governance tool and
+#   to the Gemini door for the same reason. Removed per door, not from the
+#   canonical set, which is also the Antigravity door's (the owner's call).
+RING_1_TOOLS: frozenset[str] = (
+    CANONICAL_RING_1 | frozenset({"grok_welcome", "heartbeat"})
+) - frozenset({"spiral_inherit"})
 
 RING_2_TOOLS: frozenset[str] = CANONICAL_RING_2 | frozenset({"probe_ring2_dispatch"})
 

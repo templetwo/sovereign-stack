@@ -311,6 +311,26 @@ def _is_loopback_peer(scope: dict) -> bool:
     return isinstance(host, str) and host.strip() in _LOOPBACK_PEERS
 
 
+# A LOOPBACK PEER IS NOT PROOF OF A LOCAL CALLER (the hardening of 2026-12-18).
+# The tunnel runs on this machine and connects from the loopback address, so
+# a request it forwards for someone outside also has a loopback peer. What
+# marks such a request is a header naming the client it was forwarded for,
+# which the tunnel adds and a process on this machine has no reason to send.
+# Any one of these on a connection means it was forwarded.
+_FORWARDED_CLIENT_HEADERS = (
+    b"cf-connecting-ip",
+    b"cf-ray",
+    b"x-forwarded-for",
+    b"x-real-ip",
+    b"true-client-ip",
+    b"forwarded",
+)
+
+
+def _carries_forwarded_client(scope: dict) -> bool:
+    return any(key in _FORWARDED_CLIENT_HEADERS for key, _value in scope.get("headers") or [])
+
+
 def seat_from_scope(scope: dict) -> tuple[str | None, str | None]:
     """(seat, refusal). Both None means "no header — proceed unbound".
 
@@ -338,6 +358,11 @@ def seat_from_scope(scope: dict) -> tuple[str | None, str | None]:
         return None, (
             "X-Sovereign-Seat is accepted only from a loopback peer; this "
             f"connection is from {scope.get('client')!r}"
+        )
+    if _carries_forwarded_client(scope):
+        return None, (
+            "X-Sovereign-Seat is accepted only from a caller on this machine; "
+            "this connection was forwarded for a client somewhere else"
         )
     value = raw.decode("utf-8", errors="replace").strip()
     if not value:
@@ -1098,8 +1123,19 @@ class SovereignAsgiMiddleware:
         elif _GROK_BRIDGE_ENABLED and path == "/grok/messages" and method == "POST":
             await handle_grok_messages(scope, receive, send)
         elif _GROK_BRIDGE_ENABLED and path == "/grok/oauth/authorize":
-            # GET shows consent page; POST receives consent submission
-            await handle_grok_oauth_authorize(scope, receive, send)
+            # GET shows consent page; POST receives consent submission.
+            # Sign-in is closed unless the owner sets GROK_BRIDGE_SIGNIN_OPEN to
+            # exactly "true" (the hardening of 2026-12-18, HQ). This check and the
+            # handler's own each refuse alone; closed falls to Starlette's 404.
+            if os.environ.get("GROK_BRIDGE_SIGNIN_OPEN") == "true":
+                await handle_grok_oauth_authorize(scope, receive, send)
+            else:
+                logger.warning(
+                    "Grok door: sign-in refused because sign-ins are closed (%s %s, dispatch)",
+                    method,
+                    path,
+                )
+                await self.app(scope, receive, send)
         elif _GROK_BRIDGE_ENABLED and path == "/grok/oauth/token" and method == "POST":
             await handle_grok_oauth_token(scope, receive, send)
         elif (
@@ -1114,13 +1150,30 @@ class SovereignAsgiMiddleware:
             and method == "GET"
         ):
             await handle_grok_oauth_pr_meta(scope, receive, send)
-        elif _BRIDGE_ENABLED and path == "/openai/oauth/authorize":
-            # GET shows consent page; POST receives consent submission
-            await handle_openai_oauth_authorize(scope, receive, send)
+        elif _BRIDGE_ENABLED and (
+            path == "/openai/oauth/authorize"
+            or (path == "/openai/oauth/register" and method == "POST")
+        ):
+            # authorize: GET shows consent page; POST receives consent submission.
+            # Sign-in (authorize and register) is closed unless the owner sets
+            # OPENAI_BRIDGE_SIGNIN_OPEN to exactly "true" (the hardening of
+            # 2026-12-18, HQ). This check and the handlers' own each refuse alone;
+            # closed falls to Starlette's 404.
+            if os.environ.get("OPENAI_BRIDGE_SIGNIN_OPEN") != "true":
+                logger.warning(
+                    "OpenAI door: sign-in refused because sign-ins are closed (%s %s, dispatch)",
+                    method,
+                    path,
+                )
+                await self.app(scope, receive, send)
+            elif path == "/openai/oauth/authorize":
+                await handle_openai_oauth_authorize(scope, receive, send)
+            else:
+                await handle_openai_oauth_register(scope, receive, send)
         elif _BRIDGE_ENABLED and path == "/openai/oauth/token" and method == "POST":
+            # Stays routed when closed: the handler itself refuses to turn a
+            # stored code into a pass while sign-in is closed.
             await handle_openai_oauth_token(scope, receive, send)
-        elif _BRIDGE_ENABLED and path == "/openai/oauth/register" and method == "POST":
-            await handle_openai_oauth_register(scope, receive, send)
         elif (
             _BRIDGE_ENABLED
             and path == "/openai/.well-known/oauth-authorization-server"
@@ -1316,6 +1369,54 @@ _inner_app = Starlette(
 app = SovereignAsgiMiddleware(_inner_app)
 
 
+# NO CREDENTIAL IN THE ACCESS LOG (the hardening of 2026-12-18). The native door
+# accepts its credential as a `token=` query value as well as a header, and
+# the access line carries the whole request path, query included. The value
+# is masked before the line is written; the rest of the line is unchanged.
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:^|[?&\s])(?:access_)?token=)[^&\s\"']*")
+_TOKEN_QUERY_MASK = "<masked>"
+
+
+def mask_token_query(text: str) -> str:
+    """`...?token=<anything>` becomes `...?token=<masked>`; nothing else changes."""
+    return _TOKEN_QUERY_RE.sub(lambda m: m.group(1) + _TOKEN_QUERY_MASK, text)
+
+
+class _MaskTokenQuery(logging.Filter):
+    """Masks a `token=` query value in every string argument of a log record.
+    Never drops a record, and leaves it as it was if it cannot be read."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.msg, str):
+                record.msg = mask_token_query(record.msg)
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    mask_token_query(a) if isinstance(a, str) else a for a in record.args
+                )
+        except Exception:  # noqa: BLE001 — a log filter must never stop the server
+            pass
+        return True
+
+
+def _uvicorn_log_config() -> dict:
+    """uvicorn's own logging settings, with the mask attached to the handler
+    that writes access lines and to the one that writes everything else."""
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config.setdefault("filters", {})["mask_token_query"] = {
+        "()": "sovereign_stack.sse_server._MaskTokenQuery"
+    }
+    for handler in config.get("handlers", {}).values():
+        handler.setdefault("filters", [])
+        if "mask_token_query" not in handler["filters"]:
+            handler["filters"].append("mask_token_query")
+    return config
+
+
 def main(host: str = "127.0.0.1", port: int = 3434):
     """
     Start SSE server for remote access
@@ -1334,7 +1435,14 @@ def main(host: str = "127.0.0.1", port: int = 3434):
     logger.info("scribe resident requires uvicorn workers=1 (singleton in-memory)")
 
     # workers= intentionally omitted (defaults to 1); see docstring above.
-    uvicorn.run(app, host=host, port=port, log_level="info", access_log=True)
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        access_log=True,
+        log_config=_uvicorn_log_config(),
+    )
 
 
 if __name__ == "__main__":

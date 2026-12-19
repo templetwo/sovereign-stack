@@ -1123,13 +1123,20 @@ V2_RETIRED_RING1 = frozenset(
         "recall_reflections",
     }
 )
+# REMOVED BY THE HARDENING OF 2026-12-18 (HQ): spiral_inherit leaves the OpenAI
+# and Grok doors' Ring 1 (it saves a fresh spiral over the house's, a write),
+# as it already left the Gemini door. Only on the healthy list was it ever
+# published by these two doors.
+WALLS_REMOVED_RING1 = frozenset({"spiral_inherit"})
 REMOVED: dict[str, frozenset[str]] = {
     "openai": frozenset(
         {"comms_acknowledge", "store_compaction_summary", "reflection_ack", "witness_boot"}
     )
-    | V2_RETIRED_RING1,
+    | V2_RETIRED_RING1
+    | WALLS_REMOVED_RING1,
     "grok": frozenset({"comms_acknowledge", "store_compaction_summary", "reflection_ack"})
-    | V2_RETIRED_RING1,
+    | V2_RETIRED_RING1
+    | WALLS_REMOVED_RING1,
 }
 
 
@@ -1163,8 +1170,9 @@ def test_each_ringed_door_publishes_its_starting_list_minus_exactly_the_dead_nam
     # each removed name really was published: the 2026-12-01 names on this
     # mode's starting list, the version-2 names on the healthy one (the only
     # list they were ever on)
-    assert REMOVED[door] - V2_RETIRED_RING1 <= before
+    assert REMOVED[door] - V2_RETIRED_RING1 - WALLS_REMOVED_RING1 <= before
     assert BEFORE[(door, "healthy")] >= V2_RETIRED_RING1
+    assert BEFORE[(door, "healthy")] >= WALLS_REMOVED_RING1
 
 
 @pytest.mark.parametrize("door", ["openai", "grok"])

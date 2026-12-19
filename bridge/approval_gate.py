@@ -62,6 +62,21 @@ MAX_PENDING_GLOBAL = 50
 MAX_CREATES_PER_HOUR_PER_IP = 10
 DUP_SUPPRESS_SECONDS = 60
 DECIDE_URL_TTL_SECONDS = 900
+# Field lengths (the hardening of 2026-12-18). Set by the build
+# seat for that work. These texts reach the owner's phone and the store, and
+# the door that asks for an approval can be reached from outside with no
+# credential, so each is bounded.
+#   Measured from: the approvals in the house's own store on 2026-12-18. The
+#   longest summary was 154 characters, client_id 29, redirect_uri 93, audience
+#   38, code 13. Each cap is twice the longest on record, rounded up to the
+#   next fifty.
+#   When reached: the request is refused (422) naming the field; nothing is
+#   stored and no notification is sent.
+SUMMARY_MAX = 350
+CLIENT_ID_MAX = 100
+REDIRECT_URI_MAX = 200
+AUDIENCE_MAX = 100
+CODE_MAX = 50
 
 # Reused verbatim — generic over rid|action|exp; both already key off the
 # SAME env var (ARRIVAL_DECIDE_SECRET) per HQ ruling #2, so no new secret.

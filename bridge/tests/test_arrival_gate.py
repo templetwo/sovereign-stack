@@ -888,9 +888,12 @@ def test_a_store_written_by_813a53c_upgrades_in_place_and_its_rows_still_read(cl
     with ag._connect() as conn:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(arrival_requests)")]
         rows = {r["source_instance"]: dict(r) for r in conn.execute("SELECT * FROM arrival_requests")}
-    assert cols[: len(before)] == before and cols[len(before):] == ["request_fingerprint"]
+    # `origin` joined the upgrade on 2026-12-18 (the hardening): nullable and last.
+    assert cols[: len(before)] == before
+    assert cols[len(before):] == ["request_fingerprint", "origin"]
     assert set(rows) == {"fixture-pending", "fixture-approved", "fixture-consumed"}
     assert all(r["request_fingerprint"] is None for r in rows.values())
+    assert all(r["origin"] is None for r in rows.values())
     assert rows["fixture-consumed"]["token_id"] == "09f49b34c275"
 
     # Read the old rows through the public poll route. The pending row is
@@ -1013,38 +1016,38 @@ def test_a_fourth_step_up_is_429_and_the_text_names_the_step_up_cap(client, tmp_
         assert _ordinary(client, n).status_code == 201
     r2 = _ordinary(client, 9)
     assert r2.status_code == 429
-    assert "global" in r2.json()["detail"].lower()
+    # Since the hardening of 2026-12-18 the cap is counted per requesting
+    # address, and the text says so with the count.
+    assert "pending cap reached for this address" in r2.json()["detail"].lower()
+    assert "3 of 3" in r2.json()["detail"]
     assert "step-up" not in r2.json()["detail"].lower()
 
 
-def test_the_hourly_cap_is_counted_separately_for_step_ups_and_other_asks(client, tmp_path):
+def test_the_hourly_cap_is_one_budget_across_step_ups_and_other_asks(client, tmp_path):
+    """Until the hardening of 2026-12-18 each pool had its own ten an hour,
+    so the label a caller typed doubled its budget. Now one address has one
+    budget of ten, whatever its asks are labelled."""
     _isolated(tmp_path)
     assert ag.MAX_CREATES_PER_HOUR_PER_IP == 10
-    # Ten step-ups from one address (each closed so the pending cap is not
-    # what stops us), the eleventh is refused naming the step-up hourly cap.
-    for n in range(10):
+    for n in range(5):
         assert _step_up(client, n).status_code == 201
         _close_all()
-    r = _step_up(client, 10)
-    assert r.status_code == 429
-    assert "step-up" in r.json()["detail"].lower() and "hourly" in r.json()["detail"].lower()
-    # Ten step-ups did not use up the same address's ordinary allowance...
-    for n in range(10):
         assert _ordinary(client, n).status_code == 201
         _close_all()
-    # ...and now the ordinary one is spent and says so, without the step-up word.
-    r2 = _ordinary(client, 99)
-    assert r2.status_code == 429
-    assert "hourly" in r2.json()["detail"].lower()
-    assert "step-up" not in r2.json()["detail"].lower()
+    for r in (_step_up(client, 10), _ordinary(client, 99)):
+        assert r.status_code == 429
+        assert "hourly" in r.json()["detail"].lower()
+        assert "10 of 10" in r.json()["detail"]
 
 
-def test_ordinary_creates_do_not_spend_the_step_up_hourly_allowance(client, tmp_path):
+def test_ordinary_creates_spend_the_same_hourly_allowance_as_step_ups(client, tmp_path):
     _isolated(tmp_path)
     for n in range(10):
         assert _ordinary(client, n).status_code == 201
         _close_all()
-    assert _step_up(client, 0).status_code == 201
+    assert _step_up(client, 0).status_code == 429
+    # Another address has its own budget.
+    assert _step_up(_client_from("10.9.9.9"), 0).status_code == 201
 
 
 def test_only_an_exact_leading_step_up_marker_selects_the_step_up_pool(client, tmp_path):

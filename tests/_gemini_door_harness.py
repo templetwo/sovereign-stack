@@ -462,6 +462,12 @@ async def main() -> dict:
         # Gemini door just received, for the same pinned arguments.
         from openai_bridge import tool_adapter as ota
 
+        # The comparison is between the two doors with their holds OFF. Since
+        # the hardening of 2026-12-18 the ChatGPT door holds protected
+        # records back unless its own switch is exactly the open value, so the
+        # switch is set here; "as-chatgpt-door" names that open position.
+        os.environ["OPENAI_DOOR_PROTECTED_RECORDS"] = "whole-with-stakes"
+
         class _Resp:
             def __init__(self, payload):
                 self._p = payload

@@ -72,8 +72,49 @@ REQUEST_FINGERPRINT_RULE = (
 # scope, ttl, owner gate and what a tap grants do not read the label.
 MAX_PENDING_GLOBAL = 3
 MAX_PENDING_STEP_UP = 3
-MAX_CREATES_PER_HOUR_PER_IP = 10  # per pool: step-ups and other asks each get 10
 STEP_UP_MARKER = "STEP-UP:"
+
+# ── The hardening of 2026-12-18 ──────────────────────────────────────────────
+# Set by the build seat for that work, on the owner's ruling of that evening
+# that the public doors be made strong at once. Until then the two pending caps
+# above were counted over EVERY caller, so two or three outside addresses could
+# hold all six slots and every real arrival answered 429; and a caller chose its
+# pool by typing a label, which doubled its hourly budget.
+#
+# MAX_PENDING_PER_ADDRESS. Each of the two figures above is now counted per
+# requesting address, the way approval_gate counts its own (its FIX 3).
+#   Derived from: the most requests any one address had waiting at once in the
+#   house's own store, measured on 2026-12-18 (the counts themselves are not
+#   published). The old figure already covered it, so the figure stays 3.
+#   When reached: 429 naming the address cap and the count; nobody else is affected.
+MAX_PENDING_PER_ADDRESS = 3
+# MAX_PENDING_PUBLIC_TOTAL. A backstop over all requests from outside (those
+# that came through the tunnel), so a table cannot be filled across many
+# addresses. Requests that start on this machine are not counted in it and are
+# never refused by it: the house's own seats cannot be locked out from outside.
+#   Measured from: not measured. It is the approval gate's own backstop figure,
+#   so the two doors agree; at 3 per address it takes 17 addresses to reach.
+#   When reached: 429 to outside callers only, naming the backstop and the count.
+MAX_PENDING_PUBLIC_TOTAL = 50
+# MAX_CREATES_PER_HOUR_PER_IP. ONE hourly budget per address across both pools.
+#   Derived from: the busiest hour of any one address in the same measurement,
+#   which 10 covers with room, so the figure needs no rise.
+#   When reached: 429 naming the hourly cap and the count. A request that was
+#   voided or closed still counts for its hour: nothing gives budget back.
+MAX_CREATES_PER_HOUR_PER_IP = 10
+# The step-up pool belongs to the connector, which asks from this machine. In
+# the same measurement no step-up had come from outside. A request from outside is
+# always counted as an ordinary ask, whatever its description begins with.
+# A row voided for polling too fast (poll(), VOID_AT_VIOLATIONS) keeps its
+# pending slot until its own fifteen minutes are over, so voiding one's own
+# request is not a way to get a slot back.
+VOID_AT_VIOLATIONS = 5
+# Field lengths. Measured from the same store: the longest
+# source_instance was 120 characters and the longest seat_description 296.
+# Each cap is twice the longest on record, rounded up to the next fifty.
+#   When reached: 422 naming the field and its limit; nothing is stored.
+SOURCE_INSTANCE_MAX = 250
+SEAT_DESCRIPTION_MAX = 600
 DUP_SUPPRESS_SECONDS = 60
 DECIDE_URL_TTL_SECONDS = 900
 
@@ -125,7 +166,8 @@ def _connect() -> sqlite3.Connection:
             poll_violations INTEGER NOT NULL DEFAULT 0,
             owner_pubkey    TEXT,
             key_id          TEXT,
-            request_fingerprint TEXT
+            request_fingerprint TEXT,
+            origin          TEXT
         )
         """
     )
@@ -135,9 +177,12 @@ def _connect() -> sqlite3.Connection:
     # first makes ours raise "duplicate column", which is the success case.
     # Every column added here is nullable and LAST, so code from before it
     # (which names its INSERT columns and reads with SELECT *) still runs on
-    # the upgraded file. request_fingerprint: 2026-11-11 (fault 2).
+    # the upgraded file. request_fingerprint: 2026-11-11 (fault 2). origin:
+    # 2026-12-18 (the hardening), 'public' for a request that came through the
+    # tunnel and 'local' for one that started on this machine; NULL on rows
+    # written before it, which are counted for neither.
     have = {r["name"] for r in conn.execute("PRAGMA table_info(arrival_requests)")}
-    for col in ("owner_pubkey", "key_id", "request_fingerprint"):
+    for col in ("owner_pubkey", "key_id", "request_fingerprint", "origin"):
         if col not in have:
             try:
                 conn.execute(f"ALTER TABLE arrival_requests ADD COLUMN {col} TEXT")
@@ -172,6 +217,17 @@ def is_step_up(seat_description: str | None) -> bool:
 # The same test in SQL (substr, not LIKE: LIKE is case-insensitive), against the
 # stored column. COALESCE keeps NOT well-defined for a NULL description.
 _STEP_UP_SQL = f"(substr(COALESCE(seat_description,''),1,{len(STEP_UP_MARKER)}) = '{STEP_UP_MARKER}')"
+
+
+# A row that holds a pending slot: one still waiting for a decision, or one that
+# was voided for polling too fast and whose own window has not yet ended. The
+# second half is why voiding a request does not hand its slot back. Takes one
+# parameter: the oldest created_at (epoch seconds) still inside the window.
+_HOLDS_SLOT_SQL = (
+    "(status='pending' OR (status='expired' AND poll_violations >= "
+    f"{VOID_AT_VIOLATIONS}"
+    " AND CAST(strftime('%s', created_at) AS REAL) >= ?))"
+)
 
 
 def _expire_stale(conn: sqlite3.Connection, now: datetime | None = None) -> None:
@@ -230,9 +286,15 @@ def create_request(
     key_id: str | None = None,
     request_fingerprint: str | None = None,
     ttl_named: bool = True,
+    public_origin: bool = False,
 ) -> dict:
     """Create a pending arrival request. Raises ValueError('rate_limited')
     over the caps (spec §12).
+
+    `public_origin` is True when the request came through the tunnel (the
+    bridge reads that from the tunnel's client-address header) and False when
+    it started on this machine. It decides which caps apply; see the
+    hardening constants above.
 
     `owner_pubkey` (base64 X9.63) and `key_id` are ALREADY VALIDATED by the
     caller (owner_gate.validate_owner_request); this function stores them.
@@ -318,26 +380,63 @@ def create_request(
                 ],
                 "scope_note": describe_scope(pending_requested, pending_granted),
             }
-        step_up = is_step_up(seat_description)
-        # Each ask is counted only against its own pool (see the constants).
-        pool = _STEP_UP_SQL if step_up else f"NOT {_STEP_UP_SQL}"
-        pending = conn.execute(
-            f"SELECT COUNT(*) c FROM arrival_requests WHERE status='pending' AND {pool}"
-        ).fetchone()["c"]
-        if step_up and pending >= MAX_PENDING_STEP_UP:
-            raise ValueError("rate_limited: step-up pending cap reached")
-        if not step_up and pending >= MAX_PENDING_GLOBAL:
-            raise ValueError("rate_limited: global pending cap reached")
+        # The step-up pool is the connector's, and the connector asks from this
+        # machine: an outside caller is an ordinary ask whatever it typed.
+        step_up = is_step_up(seat_description) and not public_origin
+        window_start = now.timestamp() - PENDING_WINDOW_SECONDS
+        if public_origin:
+            # One pending cap per outside address, across both labels.
+            held = conn.execute(
+                "SELECT COUNT(*) c FROM arrival_requests WHERE requester_ip IS ?"
+                f" AND {_HOLDS_SLOT_SQL}",
+                (requester_ip, window_start),
+            ).fetchone()["c"]
+            if held >= MAX_PENDING_PER_ADDRESS:
+                raise ValueError(
+                    "rate_limited: pending cap reached for this address "
+                    f"({held} of {MAX_PENDING_PER_ADDRESS}); wait for a decision or for a "
+                    f"request to pass its {PENDING_WINDOW_SECONDS // 60} minutes"
+                )
+            held_outside = conn.execute(
+                "SELECT COUNT(*) c FROM arrival_requests WHERE origin = 'public'"
+                f" AND {_HOLDS_SLOT_SQL}",
+                (window_start,),
+            ).fetchone()["c"]
+            if held_outside >= MAX_PENDING_PUBLIC_TOTAL:
+                raise ValueError(
+                    "rate_limited: pending backstop reached for requests from outside "
+                    f"({held_outside} of {MAX_PENDING_PUBLIC_TOTAL}); try again within "
+                    f"{PENDING_WINDOW_SECONDS // 60} minutes"
+                )
+        else:
+            # This machine's own asks: each pool counted for this address alone.
+            pool = _STEP_UP_SQL if step_up else f"NOT {_STEP_UP_SQL}"
+            held = conn.execute(
+                "SELECT COUNT(*) c FROM arrival_requests WHERE requester_ip IS ?"
+                f" AND {pool} AND {_HOLDS_SLOT_SQL}",
+                (requester_ip, window_start),
+            ).fetchone()["c"]
+            if step_up and held >= MAX_PENDING_STEP_UP:
+                raise ValueError(
+                    "rate_limited: step-up pending cap reached for this address "
+                    f"({held} of {MAX_PENDING_STEP_UP})"
+                )
+            if not step_up and held >= MAX_PENDING_GLOBAL:
+                raise ValueError(
+                    "rate_limited: pending cap reached for this address "
+                    f"({held} of {MAX_PENDING_GLOBAL})"
+                )
+        # One hourly budget per address, across both pools and every status.
         recent_ip = conn.execute(
-            f"SELECT COUNT(*) c FROM arrival_requests WHERE requester_ip IS ? AND {pool}"
+            "SELECT COUNT(*) c FROM arrival_requests WHERE requester_ip IS ?"
             " AND CAST(strftime('%s', created_at) AS REAL) > ?",
             (requester_ip, now.timestamp() - 3600),
         ).fetchone()["c"]
         if recent_ip >= MAX_CREATES_PER_HOUR_PER_IP:
             raise ValueError(
-                "rate_limited: step-up per-IP hourly cap reached"
-                if step_up
-                else "rate_limited: per-IP hourly cap reached"
+                "rate_limited: per-IP hourly cap reached for this address "
+                f"({recent_ip} of {MAX_CREATES_PER_HOUR_PER_IP} in the last hour, "
+                "step-ups and other asks counted together)"
             )
 
         rid = "arq_" + secrets.token_urlsafe(24)  # 192 bits
@@ -345,8 +444,8 @@ def create_request(
         conn.execute(
             "INSERT INTO arrival_requests (rid, code, source_instance, seat_description,"
             " requested_scope, granted_scope, ttl_hours, status, created_at, requester_ip,"
-            " owner_pubkey, key_id, request_fingerprint)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " owner_pubkey, key_id, request_fingerprint, origin)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 rid,
                 code,
@@ -361,6 +460,7 @@ def create_request(
                 owner_pubkey,
                 key_id,
                 request_fingerprint,
+                "public" if public_origin else "local",
             ),
         )
     owner_words = read_owner()  # owner_text (owner-everywhere build, 2026-12-01)
@@ -460,7 +560,7 @@ def poll(rid: str) -> dict:
                 "UPDATE arrival_requests SET last_poll_at = ?, poll_violations = ? WHERE rid = ?",
                 (now.isoformat(), violations, rid),
             )
-            if violations >= 5:
+            if violations >= VOID_AT_VIOLATIONS:
                 conn.execute(
                     "UPDATE arrival_requests SET status='expired' WHERE rid = ?", (rid,)
                 )

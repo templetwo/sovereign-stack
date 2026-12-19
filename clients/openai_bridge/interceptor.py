@@ -44,7 +44,18 @@ logger = logging.getLogger(__name__)
 from bridge_core.rings import CANONICAL_RING_1 as _CANONICAL_RING_1  # noqa: E402
 from bridge_core.rings import CANONICAL_RING_2 as RING_2_TOOLS  # noqa: E402
 
-RING_1_TOOLS: frozenset[str] = _CANONICAL_RING_1 | frozenset({"heartbeat"})
+#
+# ONE REMOVAL, HQ, the hardening of 2026-12-18: spiral_inherit. It is in
+# CANONICAL_RING_1, but its handler opens a fresh spiral and saves it over the
+# house's own (server.py, save_spiral_state), so it is a write, not a read.
+# The house already refuses it to local seats as a governance tool and to the
+# Gemini door (gemini_bridge/rings.py) for the same reason. Removed here
+# rather than from the canonical set, as the heartbeat was added here: the
+# canonical set is also the Antigravity door's, and changing that door is the
+# owner's call. A removal only NARROWS this door.
+RING_1_TOOLS: frozenset[str] = (_CANONICAL_RING_1 | frozenset({"heartbeat"})) - frozenset(
+    {"spiral_inherit"}
+)
 
 
 # Ring 3 is implicit: anything not in Ring 1 or Ring 2

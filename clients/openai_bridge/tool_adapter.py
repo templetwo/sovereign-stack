@@ -22,6 +22,7 @@ from copy import deepcopy
 from typing import Any
 
 import httpx
+from bridge_core import protected_hold
 from mcp.types import TextContent, Tool
 
 from sovereign_stack.owner import read_owner
@@ -569,7 +570,10 @@ def _minimal_ring1_fallback() -> list[Tool]:
         "my_toolkit": "Show the exact callable OpenAI bridge surface.",
         "connectivity_status": "Check bridge and Stack endpoint health. Read-only.",
         "spiral_status": "Current cognitive phase and session summary.",
-        "spiral_inherit": "Porous context inheritance (R=0.46). Does not write state.",
+        "spiral_inherit": (
+            "Opens a fresh spiral and SAVES it over the house's session state. "
+            "Not offered at this door (HQ, 2026-12-18)."
+        ),
         "recall_insights": (
             "Query the chronicle. Supports domain filter, date bounds, "
             "since_last_reflection=true. Every returned item carries claim_id "
@@ -764,8 +768,26 @@ def render_bridge_toolkit(tools: list[Tool], *, include_schema: bool = False) ->
 # ── Call dispatchers ──────────────────────────────────────────────────────────
 
 
+def _render_result(result: Any) -> str:
+    """This door's text for a result when its protected switch is open, as it
+    always was: a string as it is, anything else by str(). A held read is
+    written by bridge_core.protected_hold instead, as JSON."""
+    return str(result) if not isinstance(result, str) else result
+
+
 async def call_ring1_tool(name: str, args: dict) -> list[TextContent]:
-    """Proxy a Ring 1 tool call to the Stack via the bridge REST API."""
+    """Proxy a Ring 1 tool call to the Stack via the bridge REST API.
+
+    PROTECTED RECORDS (the hardening of 2026-12-18): the bridge does not filter
+    this call, because it is made with the house's own credential, so the hold
+    is run here. See bridge_core.protected_hold for the steps and for the one
+    switch, OPENAI_DOOR_PROTECTED_RECORDS, that turns it off. `hold` is None
+    only when that switch is open, and the read is then served as before.
+    """
+    try:
+        hold = protected_hold.before_dispatch(protected_hold.OPENAI_DOOR, name, args)
+    except protected_hold.ReadWithheld as refusal:
+        return [TextContent(type="text", text=str(refusal))]
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
@@ -782,12 +804,21 @@ async def call_ring1_tool(name: str, args: dict) -> list[TextContent]:
         logger.error("Ring 1 proxy error for %s: %s", name, e)
         return [TextContent(type="text", text=f"Bridge proxy error: {e}")]
 
+    if hold is not None:
+        ok = bool(data.get("ok"))
+        payload = data.get("result", "") if ok else data.get("error", "Unknown error from Stack")
+        try:
+            text = protected_hold.after_dispatch(protected_hold.OPENAI_DOOR, name, hold, ok, payload)
+        except protected_hold.ReadWithheld as refusal:
+            return [TextContent(type="text", text=str(refusal))]
+        return [TextContent(type="text", text=text)]
+
     if not data.get("ok"):
         err = data.get("error", "Unknown error from Stack")
         return [TextContent(type="text", text=f"Stack error: {err}")]
 
     result = data.get("result", "")
-    return [TextContent(type="text", text=str(result) if not isinstance(result, str) else result)]
+    return [TextContent(type="text", text=_render_result(result))]
 
 
 async def call_ring2_tool(

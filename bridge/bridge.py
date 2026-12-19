@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Header, Query, Request
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
 import httpx
@@ -357,6 +357,145 @@ def _rate_limit_ok(ip: str) -> bool:
         return False
 
 
+# === The public doors' limits (the hardening of 2026-12-18) ===
+# Set by the build seat for that work, on the owner's ruling of that evening
+# that the public doors be made strong at once.
+import collections
+import ipaddress
+import logging
+
+# The limits below say so in the log when they are reached, with the count.
+_doors_log = logging.getLogger("sovereign-bridge.doors")
+
+# PUBLIC_PUSHES_PER_HOUR. One ceiling on phone notifications caused
+# by requests from outside this machine, over arrival requests and connector
+# approvals together. Requests that start on this machine are not counted, so
+# a flood from outside cannot stop the house's own seats from reaching the
+# owner.
+#   Why: before it, every new request from any address sent a push, and the
+#   only bounds were per address, so the number of pushes in an hour was
+#   bounded only by how many addresses the callers had.
+#   Derived from: the busiest hour of requests from outside, all addresses
+#   together and both kinds, in the house's own store, measured on 2026-12-18
+#   (the counts themselves are not published). The ceiling leaves room above
+#   that hour and is three times one address's share, below.
+#   When reached: a request from outside is refused (429) before anything is
+#   stored, the caller is told the count and when to try again, and the log
+#   says so with the count. The count is held in memory, so a restart of the
+#   bridge starts it again from nothing.
+PUBLIC_PUSHES_PER_HOUR = 12
+# PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS. The share of that ceiling one outside
+# address may use, over both kinds of request together.
+#   Why: the arrival door and the approval door each allow an address ten
+#   requests an hour, so without a share one address could use up the whole
+#   ceiling by itself and keep every other outside caller refused.
+#   Derived from: the busiest hour of any one address in the same
+#   measurement, on either door, which the share covers. The ceiling is three
+#   shares, so it takes three addresses to use it up.
+#   When reached: that address alone is refused (429), told its count and when
+#   to return; other addresses are not affected.
+PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS = 4
+_PUBLIC_PUSH_WINDOW_SECONDS = 3600
+_public_push_times: collections.deque = collections.deque()
+_public_push_by_address: dict = {}
+_public_push_lock = threading.Lock()
+
+# PUBLIC_UNAUTH_BODY_MAX, in bytes. The largest body the bridge will
+# read from a request that came through the tunnel and presents no credential.
+#   Why: the bridge set no limit, so a caller with nothing could make it read
+#   and parse a body of any size before being refused.
+#   Measured from: the largest body the arrival door accepts once every field
+#   is at its cap, computed in tests/test_walls_door_limits.py (about 1,250
+#   bytes). The cap is the next power of two above twice that.
+#   When reached: 413 naming the cap; nothing is parsed or stored; the log
+#   says so with the size. A caller who presents a credential is not held to
+#   it, and neither is a request that starts on this machine.
+PUBLIC_UNAUTH_BODY_MAX = 4096
+
+
+def _is_public_address(ip: str | None) -> bool:
+    """True when `ip` is an address outside this machine. None, a loopback
+    address, and a value that is not an address at all (the test client's
+    name) count as this machine."""
+    if not ip:
+        return False
+    try:
+        return not ipaddress.ip_address(ip.strip()).is_loopback
+    except ValueError:
+        return False
+
+
+def _public_push_prune(now: float) -> None:
+    """Drop counts older than the window. Caller holds the lock. At most
+    PUBLIC_PUSHES_PER_HOUR addresses can have a count at once, so the table of
+    addresses cannot grow."""
+    cutoff = now - _PUBLIC_PUSH_WINDOW_SECONDS
+    while _public_push_times and _public_push_times[0] <= cutoff:
+        _public_push_times.popleft()
+    for address in list(_public_push_by_address):
+        times = _public_push_by_address[address]
+        while times and times[0] <= cutoff:
+            times.popleft()
+        if not times:
+            del _public_push_by_address[address]
+
+
+def _public_push_state(address: str | None, now: float | None = None) -> dict:
+    """What the hour holds: pushes counted for all outside addresses and for
+    this one, and the seconds until each count next drops."""
+    # The monotonic clock, as the rate limiter above uses: this measures an
+    # hour passing, and a step in the wall clock must not stretch or cut it.
+    now = time.monotonic() if now is None else now
+    with _public_push_lock:
+        _public_push_prune(now)
+        mine = _public_push_by_address.get(address or "", ())
+        return {
+            "all": len(_public_push_times),
+            "all_wait": (
+                int(_public_push_times[0] + _PUBLIC_PUSH_WINDOW_SECONDS - now) + 1
+                if _public_push_times else 0
+            ),
+            "address": len(mine),
+            "address_wait": (
+                int(mine[0] + _PUBLIC_PUSH_WINDOW_SECONDS - now) + 1 if mine else 0
+            ),
+        }
+
+
+def _public_push_spend(address: str | None, now: float | None = None) -> bool:
+    """Count one push caused from outside by `address`. False, and nothing
+    counted, when the hour or this address's share of it is already full."""
+    now = time.monotonic() if now is None else now
+    with _public_push_lock:
+        _public_push_prune(now)
+        mine = _public_push_by_address.get(address or "")
+        if len(_public_push_times) >= PUBLIC_PUSHES_PER_HOUR:
+            return False
+        if mine is not None and len(mine) >= PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS:
+            return False
+        _public_push_times.append(now)
+        _public_push_by_address.setdefault(address or "", collections.deque()).append(now)
+        return True
+
+
+def _credential_verifies(authorization: str | None) -> bool:
+    """True only when the header carries the master credential or a session
+    pass that is live now. Raises nothing and logs nothing. It decides one
+    thing: whether a request from outside is held to PUBLIC_UNAUTH_BODY_MAX.
+    A header that is merely present does not lift that cap."""
+    if not BEARER_TOKEN or not authorization or not authorization.startswith("Bearer "):
+        return False
+    received = authorization[7:]
+    if hmac.compare_digest(received.encode(), BEARER_TOKEN.encode()):
+        return True
+    if received.startswith(st.TOKEN_PREFIX):
+        try:
+            return st.resolve(received).get("status") == "ok"
+        except Exception:  # noqa: BLE001 — an unreadable store verifies nobody
+            return False
+    return False
+
+
 # === Models ===
 class ToolCall(BaseModel):
     tool: str
@@ -390,6 +529,21 @@ class ScopeHTTPException(HTTPException):
     failure_class = "scope"
 
 
+_KNOWN_AUTH_SCHEMES = ("bearer", "basic", "digest", "token", "negotiate")
+
+
+def _auth_shape(authorization: str | None) -> str:
+    """What may be logged about a presented Authorization header: its scheme
+    word when that word is one of a fixed list, and its length. Never any
+    character of the value, so a credential sent under a wrong or missing
+    scheme cannot reach a log."""
+    if not authorization:
+        return "absent"
+    first = authorization.split(" ", 1)[0].lower()
+    scheme = first if first in _KNOWN_AUTH_SCHEMES else "none recognised"
+    return f"scheme: {scheme}; length: {len(authorization)}"
+
+
 def check_auth(authorization: str | None, allow_session: bool = False):
     """Validate Bearer token. Auth-failure responses are framed to help an
     arriving instance distinguish auth issues from sandbox-egress / path
@@ -409,7 +563,9 @@ def check_auth(authorization: str | None, allow_session: bool = False):
             detail="Bridge token not configured on the server. This is a server-side state, not a caller error.",
         )
     if not authorization or not authorization.startswith("Bearer ") or len(authorization) < 39:
-        logger.warning(f"Missing auth header. Got: {repr(authorization)[:50]}")
+        # No part of what was presented is logged (the hardening of 2026-12-18):
+        # a real credential sent with a wrong prefix used to land here.
+        logger.warning(f"Missing or malformed auth header ({_auth_shape(authorization)})")
         raise HTTPException(
             status_code=401,
             detail=(
@@ -456,7 +612,7 @@ def check_auth(authorization: str | None, allow_session: bool = False):
             ),
         )
     logger.warning(
-        f"Token mismatch from ip={_caller_ip.get()!r} prefix={received[:10]}..."
+        f"Token mismatch from ip={_caller_ip.get()!r} length={len(received)}"
     )
     raise HTTPException(
         status_code=403,
@@ -668,6 +824,12 @@ def _certify_seat_result(
     whole 24h TTL — and reading the index fresh on every request, which is the
     property that makes a designation take effect immediately, would be
     defeated by the one path that skips it.
+
+    SINCE 2026-12-18 (THE HARDENING) THIS ALSO CERTIFIES EVERY RESPONSE TO A
+    SCOPED PASS. `seat_id` is then the pass's audit label, "session:<token
+    id>", and `audit_pids` is empty. The name is kept so the seat path and its
+    tests read as before. The only responses that do not pass through here are
+    those on the owner's own credential.
     """
     try:
         filtered, withheld = si.filter_protected(result.get("result"), protected_index)
@@ -732,6 +894,71 @@ def _certify_seat_result(
     # them apart — an absent field would collapse them (SOP #2).
     result["withheld_protected"] = withheld
     return result
+
+
+def _pass_protected_precheck(principal: str, tool: str, arguments: Any) -> tuple[Any, tuple]:
+    """The protected checks that run BEFORE a scoped pass's call is dispatched.
+
+    Returns `(protected_index, protected_bodies)` for the post-filter, or
+    raises the 403 that refuses the call. The steps and their order are the
+    seat path's, in `call_tool_endpoint`:
+
+      1. Load the designation list once; it serves this check and the filter
+         after the call. If it cannot be read, no pass call is served, a write
+         included (a write dispatched and then answered 403 has landed).
+      2. Refuse a call that addresses a designated record by id or by a prefix.
+      3. Refuse a tool nobody has classed as structured or text-producing.
+      4. For a text-producing tool, load the designated bodies so they can be
+         removed from rendered prose; if they cannot be assembled, refuse.
+
+    Added 2026-12-18 (the hardening). Before it, `/api/call` ran these steps for
+    a local seat only, and a pass was checked for its tool name alone, while
+    the `read` scope holds `recall_insights` and `inspect_claim`.
+
+    `principal` is the audit label ("session:<token id>"; the id names the
+    grant and is not the credential). The seat path keeps its own inline copy
+    of these steps on purpose: this change leaves that tested path as it was.
+    """
+    try:
+        protected_index = si.load_protected_index()
+    except si.ProtectedIndexUnreadable as exc:
+        si.audit(principal, tool, "denied", "protected_index_unreadable")
+        raise ScopeHTTPException(
+            status_code=403,
+            detail=(
+                "The protected designation index could not be read "
+                f"({exc}), so no response can be certified free of protected "
+                "material and no call on a scoped pass is served. "
+                f"{_cap(_read_owner().whose())} protected "
+                f"records are reserved to {_read_owner().object}; a guard that cannot "
+                "tell which records those are refuses rather than guesses."
+            ),
+        )
+    refusal = si.protected_call_refusal(tool, arguments, protected_index)
+    if refusal is not None:
+        si.audit(principal, tool, "denied", refusal[0])
+        raise ScopeHTTPException(status_code=403, detail=refusal[1])
+    unclassified = si.unclassified_refusal(tool)
+    if unclassified is not None:
+        si.audit(principal, tool, "denied", unclassified[0])
+        raise ScopeHTTPException(status_code=403, detail=unclassified[1])
+    protected_bodies: tuple = ()
+    if si.tool_class(tool) == si.TOOL_CLASS_TEXT:
+        try:
+            protected_bodies = si.load_protected_bodies(protected_index)
+        except si.ProtectedBodiesUnavailable as exc:
+            si.audit(principal, tool, "denied", "protected_bodies_unavailable")
+            raise ScopeHTTPException(
+                status_code=403,
+                detail=(
+                    f"Tool {tool!r} renders chronicle content as text, so "
+                    "its response can only be served once the designated "
+                    "records are known well enough to be removed from it. "
+                    f"They are not: {exc}. Refused rather than served with "
+                    "an unchecked body in the prose."
+                ),
+            )
+    return protected_index, protected_bodies
 
 
 # ── WHEN THE STACK REFUSES THE SESSION AT CONNECT (review N4) ──────────────
@@ -1610,7 +1837,95 @@ app = FastAPI(
     version=VERSION,
     lifespan=lifespan,
     redirect_slashes=False,
+    # The interactive documentation is off (the hardening of 2026-12-18): it was on
+    # only by the framework's default, nothing in the house reads it, and
+    # /api/discover is the bridge's own description of itself.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
+
+
+class _BodyTooLarge(HTTPException):
+    """A body from outside, with no credential, larger than PUBLIC_UNAUTH_BODY_MAX."""
+
+    failure_class = "too_large"
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=413,
+            detail=(
+                f"The body is larger than {PUBLIC_UNAUTH_BODY_MAX} bytes, the most this "
+                "bridge reads from a request that presents no credential. Nothing was "
+                "read or stored."
+            ),
+        )
+
+
+class _PublicBodyCap:
+    """Refuse an over-large body from outside before it is read (the hardening of
+    2026-12-18; the figure and its basis are at PUBLIC_UNAUTH_BODY_MAX).
+
+    Applies to a request that carries the tunnel's client-address header,
+    unless its Authorization header holds a credential that verifies (the
+    master credential or a live session pass). A header that is merely present
+    lifts nothing. A declared length over the cap is refused at once. A body with no declared length is counted as it arrives and cut at
+    the cap. Added to the app before the rate limiter, so it runs after it."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            return await self.app(scope, receive, send)
+        headers: dict = {}
+        for key, value in scope.get("headers") or []:
+            headers.setdefault(key, value)  # the first of a repeated header, as the routes read it
+        if b"cf-connecting-ip" not in headers:
+            return await self.app(scope, receive, send)
+        presented = headers.get(b"authorization")
+        if presented is not None and _credential_verifies(presented.decode("latin-1")):
+            return await self.app(scope, receive, send)
+        path = scope.get("path")
+        declared = headers.get(b"content-length")
+        if declared is not None:
+            try:
+                size = int(declared)
+            except ValueError:
+                size = PUBLIC_UNAUTH_BODY_MAX + 1
+            if size > PUBLIC_UNAUTH_BODY_MAX:
+                _doors_log.warning(
+                    "body refused: %s declares %s bytes with no verified credential, over the cap of %d",
+                    path, declared.decode("ascii", "replace")[:12], PUBLIC_UNAUTH_BODY_MAX,
+                )
+                from fastapi.responses import JSONResponse
+
+                exc = _BodyTooLarge()
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": exc.detail, "failure_class": exc.failure_class},
+                )
+                return await response(scope, receive, send)
+        seen = 0
+
+        async def capped_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body") or b"")
+                if seen > PUBLIC_UNAUTH_BODY_MAX:
+                    _doors_log.warning(
+                        "body refused: %s sent more than %d bytes with no verified credential and no "
+                        "declared length (stopped at %d)",
+                        path, PUBLIC_UNAUTH_BODY_MAX, seen,
+                    )
+                    raise _BodyTooLarge()
+            return message
+
+        return await self.app(scope, capped_receive, send)
+
+
+app.add_middleware(_PublicBodyCap)
 
 
 @app.exception_handler(HTTPException)
@@ -1640,10 +1955,22 @@ async def _unhandled_exc_handler(request: Request, exc: Exception):
     from fastapi.responses import JSONResponse
 
     now = datetime.now(timezone.utc)
+    # The fault's own text stays in the log (the hardening of 2026-12-18): it can
+    # carry a file path, and this answer goes to any caller, with or without a
+    # credential. The caller gets a fixed sentence and a reference to quote.
+    reference = uuid.uuid4().hex[:12]
+    _doors_log.error(
+        "unhandled fault, reference %s, on %s %s: %r",
+        reference, request.method, request.url.path, exc,
+    )
     return JSONResponse(
         status_code=500,
         content={
-            "detail": str(exc),
+            "detail": (
+                "The bridge met an unexpected fault and could not finish this request. "
+                "The detail is in the bridge's own log under the reference below."
+            ),
+            "reference": reference,
             "failure_class": "internal",
             "timestamp": now.timestamp(),
             "server_time_utc": now.isoformat(),
@@ -2441,9 +2768,15 @@ async def call_tool_endpoint(
     # seat's id). Scope is the read+write session surface
     # reused exactly, narrowed by governance and by whether the write CAN sign.
     seat_id = None
+    # WHO THE PROTECTED CHECKS ARE RUNNING FOR, as one label for the audit
+    # line: the seat id on the seat path, "session:<token id>" on a scoped
+    # pass, and None ONLY on the owner's own credential path, which is the one
+    # path whose responses are not filtered (the hardening of 2026-12-18).
+    guard_principal: str | None = None
     _audit_pids: dict[str, Any] = {}
     if isinstance(ctx, dict) and ctx.get("kind") == "seat":
         seat_id = ctx["seat_id"]
+        guard_principal = seat_id
         _audit_pids = {
             "peer_pid": ctx.get("peer_pid"),
             "seat_pid": ctx.get("seat_pid"),
@@ -2554,7 +2887,23 @@ async def call_tool_endpoint(
     # fall into the session-token branch and KeyError on ctx["token_id"] the
     # first time a seat called record_insight. Two auth paths sharing a context
     # shape need the discriminator checked, not assumed.
-    if ctx is not None and ctx.get("status") == "ok" and ctx.get("kind") != "seat":
+    #
+    # THE OWNER'S OWN CREDENTIAL IS RECOGNISED BY ONE VALUE: `ctx is None`.
+    # Every other context that is not a seat is handled here, and one this
+    # branch does not recognise as a live pass is REFUSED (the hardening of
+    # 2026-12-18). The branch used to be entered only for status "ok", so any
+    # other context fell through to an unchecked dispatch, as if it were the
+    # owner's. `check_auth` produces no such context today; this keeps the
+    # door shut if a later change produces one.
+    if ctx is not None and ctx.get("kind") != "seat":
+        if ctx.get("status") != "ok" or not ctx.get("token_id"):
+            raise ScopeHTTPException(
+                status_code=403,
+                detail=(
+                    "This credential did not resolve to a live scoped pass, so "
+                    "the call is refused rather than served unchecked."
+                ),
+            )
         if not st.tool_allowed(req.tool, ctx["scope"]):
             raise ScopeHTTPException(
                 status_code=403,
@@ -2564,6 +2913,15 @@ async def call_tool_endpoint(
                     "tools are master-only by default."
                 ),
             )
+        # PROTECTED MATERIAL ON A SCOPED PASS (the hardening of 2026-12-18). The
+        # same three steps the seat path runs above, before dispatch, so a
+        # refusal is never issued for a call that already happened. Until this
+        # date a pass was checked for its tool name only, and the read scope
+        # holds tools that return entries.
+        guard_principal = _idem_principal(ctx)
+        protected_index, protected_bodies = _pass_protected_precheck(
+            guard_principal, req.tool, req.arguments
+        )
         if req.tool == "record_insight" and isinstance(req.arguments, dict):
             # record_insight accepts **metadata; other write tools do not
             # take arbitrary kwargs, so their attribution rides on the grant
@@ -2619,10 +2977,10 @@ async def call_tool_endpoint(
             # ⚠ A REPLAY IS RE-CERTIFIED, NOT SERVED AS STORED. See
             # _certify_seat_result: the cache holds what was protected when it
             # was written, and this is the one seat route that would otherwise
-            # outlive a designation.
-            if seat_id is not None:
+            # outlive a designation. The same holds for a scoped pass.
+            if guard_principal is not None:
                 replay = _certify_seat_result(
-                    replay, seat_id, req.tool, protected_index, _audit_pids,
+                    replay, guard_principal, req.tool, protected_index, _audit_pids,
                     protected_bodies,
                 )
             replay["idempotent_replay"] = True
@@ -2660,9 +3018,12 @@ async def call_tool_endpoint(
     # idempotency store, where the next replay would serve it straight back
     # around the guard. The filter runs on the object that is both returned AND
     # cached.
-    if seat_id is not None:
+    #
+    # Keyed on `guard_principal`, which is set for a seat AND for a scoped pass
+    # and is None only for the owner's own credential (the hardening of 2026-12-18).
+    if guard_principal is not None:
         result = _certify_seat_result(
-            result, seat_id, req.tool, protected_index, _audit_pids, protected_bodies
+            result, guard_principal, req.tool, protected_index, _audit_pids, protected_bodies
         )
 
     result["duration_ms"] = round((time.time() - start) * 1000)
@@ -2954,6 +3315,26 @@ class ArrivalRequest(BaseModel):
     # with the rule in words (422), never silently dropped or trimmed.
     request_fingerprint: Optional[str] = None
 
+    @field_validator("source_instance")
+    @classmethod
+    def _source_instance_length(cls, v):
+        if v is not None and len(v) > ag.SOURCE_INSTANCE_MAX:
+            raise ValueError(
+                f"source_instance must be at most {ag.SOURCE_INSTANCE_MAX} characters "
+                f"(this one is {len(v)})"
+            )
+        return v
+
+    @field_validator("seat_description")
+    @classmethod
+    def _seat_description_length(cls, v):
+        if v is not None and len(v) > ag.SEAT_DESCRIPTION_MAX:
+            raise ValueError(
+                f"seat_description must be at most {ag.SEAT_DESCRIPTION_MAX} characters "
+                f"(this one is {len(v)})"
+            )
+        return v
+
     @field_validator("request_fingerprint")
     @classmethod
     def _fingerprint_shape(cls, v):
@@ -3048,6 +3429,58 @@ async def _ntfy_publish(payload: dict) -> bool:
         return False
 
 
+async def _notify_owner(payload: dict, public_origin: bool, address: str | None = None) -> bool:
+    """The one place a REQUEST's push is sent (arrival requests and connector
+    approvals). The hourly ceiling on pushes caused from outside, and each
+    outside address's share of it, are enforced here (PUBLIC_PUSHES_PER_HOUR
+    and PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS, with their basis). A push that
+    follows the owner's own decision does not come through here."""
+    if public_origin and payload.get("topic") and not _public_push_spend(address):
+        state = _public_push_state(address)
+        _doors_log.warning(
+            "push not sent: hourly limits on notifications for requests from outside "
+            "reached (all addresses %d of %d; this address %d of %d)",
+            state["all"], PUBLIC_PUSHES_PER_HOUR,
+            state["address"], PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS,
+        )
+        return False
+    return await _ntfy_publish(payload)
+
+
+def _public_push_refusal(public_origin: bool, address: str | None = None) -> JSONResponse | None:
+    """Asked before anything is stored: None when a push could be sent for this
+    request, else the 429 that tells the caller which count is full and when
+    to return."""
+    if not public_origin or not os.environ.get("NTFY_TOPIC"):
+        return None
+    state = _public_push_state(address)
+    if state["address"] >= PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS:
+        used, limit, wait = state["address"], PUBLIC_PUSHES_PER_HOUR_PER_ADDRESS, state["address_wait"]
+        whose = "requests from this address"
+    elif state["all"] >= PUBLIC_PUSHES_PER_HOUR:
+        used, limit, wait = state["all"], PUBLIC_PUSHES_PER_HOUR, state["all_wait"]
+        whose = "requests from outside this machine"
+    else:
+        return None
+    _doors_log.warning(
+        "request from outside refused before storing: hourly limit on phone "
+        "notifications reached for %s (%d of %d)", whose, used, limit,
+    )
+    return JSONResponse(
+        status_code=429,
+        content={
+            "detail": (
+                f"rate_limited: the owner's phone has been sent {used} of {limit} "
+                f"notifications allowed in one hour for {whose}. Nothing was stored and "
+                f"no notification was sent. Try again in about {max(1, wait // 60)} minutes."
+            ),
+            "failure_class": "rate_limited",
+            "retry_after_seconds": wait,
+        },
+        headers={"Retry-After": str(wait)},
+    )
+
+
 def _arrival_problems(exc: PydanticValidationError) -> list[str]:
     """Pydantic's errors, flattened to "<field>: <what is wrong>" lines."""
     problems = []
@@ -3096,6 +3529,8 @@ async def arrival_request(request: Request):
     _gate_or_404()
     try:
         payload = await request.json()
+    except _BodyTooLarge:
+        raise  # answered as 413 by the HTTPException handler
     except Exception:
         return _arrival_malformed(["body: must be a JSON object"])
     try:
@@ -3118,9 +3553,14 @@ async def arrival_request(request: Request):
     public_base = _public_base()
     if public_base is None:
         return _no_public_base_response()
-    ip = request.headers.get("cf-connecting-ip") or (
-        request.client.host if request.client else None
-    )
+    # A request that came through the tunnel carries the tunnel's own
+    # client-address header; one that started on this machine does not.
+    cf_ip = request.headers.get("cf-connecting-ip")
+    public_origin = bool(cf_ip)
+    ip = cf_ip or (request.client.host if request.client else None)
+    refusal = _public_push_refusal(public_origin, ip)
+    if refusal is not None:
+        return refusal
     try:
         created = ag.create_request(
             source_instance=req.source_instance,
@@ -3135,15 +3575,18 @@ async def arrival_request(request: Request):
             owner_pubkey=owner[0] if owner else None,
             key_id=owner[1] if owner else None,
             request_fingerprint=req.request_fingerprint,
+            public_origin=public_origin,
         )
     except ValueError as exc:
+        _doors_log.warning("arrival request refused (%s origin): %s",
+                       "public" if public_origin else "local", exc)
         return JSONResponse(
             status_code=429,
             content={"detail": str(exc), "failure_class": "rate_limited"},
         )
     if not created.get("duplicate_of_recent_request"):
         row = ag.get_request(created["arrival_request_id"]) or {}
-        notified = await _ntfy_publish(
+        notified = await _notify_owner(
             ag.build_ntfy_message(
                 {
                     **created,
@@ -3156,7 +3599,9 @@ async def arrival_request(request: Request):
                     "key_id": row.get("key_id"),
                 },
                 public_base,
-            )
+            ),
+            public_origin,
+            ip,
         )
         created["notification_sent"] = notified
         if not notified:
@@ -3441,11 +3886,12 @@ async def owner_decide(request: Request, authorization: str | None = Header(defa
 
 
 class ApprovalCreateRequest(BaseModel):
-    client_id: str
-    redirect_uri: str
-    audience: Optional[str] = None
-    code: Optional[str] = None
-    summary: Optional[str] = None
+    # Lengths: the hardening of 2026-12-18 (figures and basis in approval_gate).
+    client_id: str = Field(max_length=apg.CLIENT_ID_MAX)
+    redirect_uri: str = Field(max_length=apg.REDIRECT_URI_MAX)
+    audience: Optional[str] = Field(default=None, max_length=apg.AUDIENCE_MAX)
+    code: Optional[str] = Field(default=None, max_length=apg.CODE_MAX)
+    summary: Optional[str] = Field(default=None, max_length=apg.SUMMARY_MAX)
     # FIX 3 (post-verify): the REAL browser client IP, forwarded by the SSE
     # from the /authorize request it received (cf-connecting-ip, else its own
     # request.client.host). Without this the bridge only ever sees the SSE's
@@ -3503,6 +3949,12 @@ async def approval_request(
     ip = req.requester_ip or request.headers.get("cf-connecting-ip") or (
         request.client.host if request.client else None
     )
+    # The door that asked forwards the address of the browser that asked it:
+    # an address outside this machine means the ask came through the tunnel.
+    public_origin = _is_public_address(ip)
+    refusal = _public_push_refusal(public_origin, ip)
+    if refusal is not None:
+        return refusal
     try:
         created = apg.create_approval(
             client_id=req.client_id,
@@ -3519,8 +3971,10 @@ async def approval_request(
         )
     if not created.get("duplicate_of_recent_request"):
         row = apg.get_approval(created["approval_id"]) or {}
-        notified = await _ntfy_publish(
-            apg.build_approval_ntfy_message({**created, **row}, public_base)
+        notified = await _notify_owner(
+            apg.build_approval_ntfy_message({**created, **row}, public_base),
+            public_origin,
+            ip,
         )
         created["notification_sent"] = notified
         if not notified:

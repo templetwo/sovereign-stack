@@ -626,16 +626,36 @@ def test_old_door_right_shape_never_issued_is_not_found(old_door, spy):
         assert Path(p).parent in set(old_door.dirs.values()), p
 
 
-def test_old_door_minted_code_and_pass_still_work_end_to_end(old_door):
+def test_old_door_minted_code_and_pass_still_work_end_to_end(old_door, monkeypatch):
+    # Since the hardening of 2026-12-18 (HQ) sign-in on these doors is closed
+    # unless the owner opens the switch, and an approval must carry the
+    # one-time value the consent page handed out (tests/test_walls_signin_closed.py).
+    monkeypatch.setenv(old_door.mod.SIGNIN_SWITCH_ENV, "true")
+    monkeypatch.setattr(old_door.mod, "_PENDING_CONSENTS", {})
     verifier, challenge = _pkce_pair()
-    form = {
-        "action": "approve",
-        "client_id": OLD_CLIENT,
-        "redirect_uri": OLD_CALLBACK,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-    }
-    sent = _run(old_door.mod.handle_authorize, _scope(), _form(form))
+    query = urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": OLD_CLIENT,
+            "redirect_uri": OLD_CALLBACK,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
+    page = _run(old_door.mod.handle_authorize, _scope("GET", query=query))
+    assert _status(page) == 200
+    consent_id = (
+        re.search(
+            rb'name="consent_id" value="([^"]+)"',
+            b"".join(m.get("body", b"") for m in page if m["type"] == "http.response.body"),
+        )
+        .group(1)
+        .decode()
+    )
+    start = next(m for m in page if m["type"] == "http.response.start")
+    cookie = dict(start["headers"])[b"set-cookie"].split(b";", 1)[0]
+    form = {"action": "approve", "consent_id": consent_id}
+    sent = _run(old_door.mod.handle_authorize, _scope(headers=[(b"cookie", cookie)]), _form(form))
     assert _status(sent) == 302
     code = urllib.parse.parse_qs(urllib.parse.urlsplit(_location(sent)).query)["code"][0]
     assert CODE_SHAPE.fullmatch(code)
