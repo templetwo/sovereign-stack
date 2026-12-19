@@ -14,15 +14,16 @@ they prefer anonymity.
 
 ## Supported Versions
 
-Security patches land on `main` and in the latest tagged release (`v1.11.x` at the
-time of writing). Older tags receive no patches — upgrade before reporting.
+Since 2026-12-01 the bridge lives in this repository's `bridge/` folder and is
+released with the Stack. The supported line is the Stack's: 2.1.x, as the root
+`SECURITY.md` says. Security patches land on `main` first; a tagged release
+follows when the maintainer cuts one. The hardening of 2026-12-18 is on `main` and
+is not in a tagged release yet; the root page has a section on it.
 
-This repo does not carry its own semantic version at runtime: the bridge's
-heartbeat derives its `version` live from the companion
-[sovereign-stack](https://github.com/templetwo/sovereign-stack) checkout it is
-serving, and reports its own git HEAD separately as `bridge_commit`. **When you
-report an issue, cite `bridge_commit` (or a commit sha), not the heartbeat's
-`version` field** — the latter describes the stack, not this code.
+The bridge carries no version of its own: its heartbeat reads `version` from
+the checkout it serves and reports that checkout's commit as `source_commit`
+and `bridge_commit`. **When you report an issue, cite that commit (or a commit
+sha), not only the `version` field.**
 
 ## Scope
 
@@ -44,9 +45,10 @@ report an issue, cite `bridge_commit` (or a commit sha), not the heartbeat's
 
 **Out of scope** — issues in:
 
-- The [sovereign-stack](https://github.com/templetwo/sovereign-stack) package
-  itself, including its tools, chronicle, and governance circuits — report those
-  under that repo's own security policy
+- Nothing else in this repository is out of scope, but it is covered by the
+  root `SECURITY.md`, not this page: the `sovereign_stack` package, its tools,
+  chronicle and governance circuits, and the doors under `clients/`. Reports
+  go to the same address
 - User-managed infrastructure: Cloudflare Tunnel configuration, reverse proxies,
   launchd plist deployment, and similar operational concerns
 - The operator's own secret management — file modes on
@@ -83,9 +85,17 @@ interface without one is an operator error, not a defect here.
 
 **Two credentials, deliberately unequal.** The master token (`BRIDGE_TOKEN`, read
 from `~/.config/sovereign-bridge.env`) is full access; mode `600` on that file is
-strongly recommended, and it is never logged. Scoped session tokens (`svs_`
+strongly recommended, and it is never logged. Since 2026-12-18 no part of any
+credential the bridge refuses is logged either: the log line carries the scheme
+word and the length only. Scoped session tokens (`svs_`
 prefix) are least-privilege and revocable: at no scope may one mint or revoke
-tokens, set policy, or reach the protected drawer. Session tokens are stored as
+tokens, set policy, or reach the protected drawer. Since 2026-12-18 the
+protected-records checks that ran for a local seat run on every scoped token
+as well, before the call and on the answer, and refuse when they cannot be
+sure. The root page says what those checks do, where text matching stops, and
+what the text search on the seat and pass paths does not cover yet (the note
+kept beside a protected record, when it is printed into rendered text).
+Session tokens are stored as
 sha256 only — plaintext exists in exactly one poll response and nowhere else,
 which also means **a lost session token cannot be recovered, only revoked and
 reminted.**
@@ -101,15 +111,34 @@ unset, the arrival request and the connector's approval request are refused (503
 `failure_class` `no_public_address`) and no link is built or pushed.
 
 **`/api/arrival/request` is unauthenticated by design.** That is the whole point
-of the door: a tokenless seat must be able to knock. It is bounded by a global
-pending cap and a per-IP hourly cap rather than by auth. Report a way to *bypass*
-those caps; the absence of auth on that route is not itself the bug.
+of the door: a tokenless seat must be able to knock. It is bounded by caps
+rather than by auth. Since 2026-12-18 they are, each with its figure and the
+basis for it written beside it in `arrival_gate.py` and `bridge.py`:
+
+- how many requests one address may have waiting at once, and a backstop on
+  how many requests from outside the machine may wait in total;
+- how many requests one address may make in an hour, whatever label it gives;
+- how many phone notifications an hour requests from outside may cause, over
+  this door and the connector's approval door together, with a share per
+  address;
+- the length of each text field, and the size of a request body that comes
+  from outside with no valid credential.
+
+A caller who reaches a cap gets 429 with the count (422 for a field that is
+too long, 413 for a body that is too large). A
+request that starts on the machine itself is counted per address only, never
+against the outside totals, so a flood from outside cannot lock out the
+owner's own seats. The hourly notification limit is shared among callers from
+outside, who can use it up for one another until the hour passes; its count is
+kept in memory and starts again when the bridge restarts. Report a way to
+*bypass* a cap; the absence of auth on that route is not itself the bug.
 
 **CORS is `allow_origins=["*"]`.** The bridge is meant to be called from arbitrary
 web seats, and it authenticates with an `Authorization` header rather than
 cookies, so a hostile page cannot ride an ambient session. A hostile page in an
-operator's browser can still reach unauthenticated routes on localhost; the caps
-above are what bound that.
+operator's browser can still reach unauthenticated routes on localhost. Such a
+request counts as coming from the machine itself, so the per-address caps
+above are what bound it.
 
 **The root address reads nothing from the request.** Until 2026-12-01 `GET /` served a
 status page that took its token from the query string (`?token=`), which put the token
@@ -117,6 +146,13 @@ in browser history and in intermediaries' logs. That page is retired: `/` now an
 fixed line of text pointing at `/api/discover`, and a token put in its address is neither
 used nor echoed. A link that still carries one leaks it to whatever logs the request, so
 send a token only in the `Authorization` header.
+
+**No interactive documentation routes.** Since 2026-12-18 `/docs`, `/redoc` and
+`/openapi.json` are off. `/api/discover` and `/api/tools` describe the surface.
+
+**An unexpected fault says little.** Since 2026-12-18 a fault the bridge did not
+expect answers with a fixed sentence and a short reference. The detail is in
+the bridge's own log under that reference, and nowhere in the answer.
 
 **Local data is plaintext.** Session-token metadata, arrival requests, and the
 watchman spool live under `~/.sovereign/` unencrypted. Ensure the directory is not

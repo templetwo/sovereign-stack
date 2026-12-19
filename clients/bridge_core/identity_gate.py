@@ -22,6 +22,7 @@ function will be called by /grok/api/call (when xAI grants Grok native
 direct tool-calling) without modification.
 """
 
+import hmac
 import logging
 import os
 from dataclasses import dataclass, field
@@ -147,8 +148,12 @@ def verify_at_door(
         )
 
     # Path 1: static env-var token (legacy / dev path)
+    # Compared in constant time (the hardening of 2026-12-18): `==` stops at the
+    # first byte that differs, which tells a caller how much it got right.
     expected_token = os.environ.get(identity.bearer_token_env, "")
-    if expected_token and presented == expected_token:
+    if expected_token and hmac.compare_digest(
+        presented.encode("utf-8"), expected_token.encode("utf-8")
+    ):
         return IdentityGateResult(
             allowed=True,
             substrate=expected_substrate,

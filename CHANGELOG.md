@@ -9,7 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_Nothing yet._
+A hardening of the doors that face outside the owner's machine, done on 2026-12-18 after a review of those doors. `SECURITY.md` has a section on it: what it closes, the settings an owner now has, and what it does not close. No version number changes here.
+
+### Security
+
+- **Protected records are held back on every scoped session pass.** The bridge ran its protected-records checks for a local seat only. They now run on a scoped pass as well: a call that addresses a protected record is refused, protected records are dropped from the answer, the body of a protected record is removed from rendered text, and the call is refused when the list of protected records cannot be read. The owner's own credential is unchanged.
+- **Protected records are held back at the ChatGPT and Grok doors by default.** A new module, `clients/bridge_core/protected_hold.py`, gives these two doors the steps the Gemini and LM Studio doors already take. Each door has one setting, `OPENAI_DOOR_PROTECTED_RECORDS` and `GROK_DOOR_PROTECTED_RECORDS`; only the exact value `whole-with-stakes` returns what the door returned before.
+- **Sign-in at the ChatGPT and Grok doors is closed by default, in the code.** It opens only when `OPENAI_BRIDGE_SIGNIN_OPEN` or `GROK_BRIDGE_SIGNIN_OPEN` is exactly `true`. Closed, the sign-in and registration routes answer 404 and write nothing, and no stored code becomes a pass; a pass that already exists keeps working. Open, an approval must carry a one-time value from the consent page in the same browser, and the code is made from what the server stored, not from posted fields.
+- **`spiral_inherit` is no longer offered at the ChatGPT and Grok doors.** It saves a new session state over the Stack's own.
+- **Limits at the arrival door and the connector's approval door.** Waiting requests are capped per requesting address, with a backstop for requests from outside the machine. One hourly allowance per address covers every kind of request. Phone notifications caused from outside have an hourly limit with a share per address. Text fields have length limits, and a request body from outside with no valid credential has a size limit. Every figure has its basis written beside it in the code, and a caller who reaches one is told which, with the count.
+- **Limits at the two doors' sign-in routes:** body size, pending sign-ins per address, and registered clients at the ChatGPT door. Their folders and files are owner-only.
+- **An unexpected fault in the bridge answers with a fixed sentence and a reference.** The detail stays in the bridge's log.
+- **No part of a refused credential is written to the bridge's log,** and the SSE server masks the value of a `token=` query in its access log.
+- **The bridge's interactive documentation routes (`/docs`, `/redoc`, `/openapi.json`) are off.**
+- **The identity gate compares its static credential in constant time.**
+- **The `X-Sovereign-Seat` header is honoured only from a caller on the same machine.** A request forwarded for a client somewhere else cannot name a seat.
+
+### Changed
+
+- **One hourly allowance per address at the arrival door.** A request labelled as a step-up used to have an allowance of its own; it now shares the address's one allowance, and the label counts only for a request that starts on the machine. Four existing tests changed with the rule.
+- **The arrival store gains one column, `origin`,** added automatically when the bridge starts.
+- **A read at the ChatGPT or Grok door looks different in the default position.** It ends with one line stating how many protected items were held back, zero included, and a result that is not a string is returned as JSON text (it was Python's text form). With that door's setting at `whole-with-stakes` a read is returned exactly as before.
+- **`SECURITY.md` and `bridge/SECURITY.md` are current:** the supported line is 2.1.x, the bridge's page no longer describes a separate repository, and each boundary was checked against the code.
+
+### Not closed by this work
+
+- When an owner opens sign-in at the ChatGPT or Grok door, an approval proves the consent page was shown, not that the owner approved; these doors have no confirmation on the owner's phone. A test marked as an expected failure holds this until it is closed.
+- Passes issued by those two doors do not expire.
+- On the bridge's own two paths (a local seat, a scoped pass) the text search covers the body of a protected record, not the note kept beside it (its stakes). An entry that carries its stakes is dropped whole; stakes text printed into rendered text is not searched for there yet. The four doors search for both, and check the finished text once more before it leaves. Loading the stakes on those two paths is the first follow-up.
+- With sign-in opened at the ChatGPT door, a registration that has not finished signing in can be displaced when the client registry is full. A client that holds a pass is never displaced. A limit per address is planned.
 
 ---
 
