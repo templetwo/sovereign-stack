@@ -591,9 +591,9 @@ def load_protected_stakes(index: ProtectedIndex) -> tuple[str, ...]:
     raises ProtectedBodiesUnavailable; the total counts against the same
     PROTECTED_BODIES_MAX_BYTES bound.
 
-    Not called by the bridge's seat path in this build (its fixtures designate
-    records with archive ids that resolve to nothing, and its tests stay
-    unchanged); the Gemini door calls it on every read.
+    The Gemini door calls it on every read. Since 2026-12-19 the bridge calls
+    it too, on its two non-owner paths (a seat on the socket and a scoped
+    pass), for every text-producing read, beside load_protected_bodies.
     """
     if not index.archive_ids:
         return ()

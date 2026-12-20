@@ -60,6 +60,35 @@ SECRET_ID = claim_id(SECRET)
 STAKES_ARCHIVE_ID = "a" * 64
 
 
+# A made-up stakes note for the fixture's designation, kept in a made-up
+# archive layer under the tmp root. Since 2026-12-19 the bridge searches for
+# the stakes note beside each designated record on every text read, and a
+# designation whose note cannot be resolved and verified refuses those reads,
+# so the fixture's archive id must resolve to a real (made-up) note.
+STAKES_NOTE = (
+    "SYNTHETIC STAKES NOTE, invented for this test and kept beside the made-up "
+    "designated record, long enough for the forty-character search window."
+)
+
+
+def _write_stakes_archive(chronicle, archive_id, note=STAKES_NOTE):
+    """Write one made-up archive record and its blob under `chronicle`."""
+    archives = chronicle / "archives"
+    blobs = archives / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
+    blob = blobs / f"{archive_id}.txt"
+    blob.write_text(note, encoding="utf-8")
+    record = {
+        "archive_id": archive_id,
+        "sha256": hashlib.sha256(note.encode("utf-8")).hexdigest(),
+        "path": str(blob),
+        "descriptor": "made-up stakes note",
+    }
+    with (archives / "index.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+    return blob
+
+
 def _designation(cid=SECRET_ID, archive=STAKES_ARCHIVE_ID):
     return json.dumps(
         {
@@ -91,6 +120,7 @@ def house(monkeypatch, tmp_path):
     shard = tmp_path / "chronicle" / "insights" / "synthetic-fixture"
     shard.mkdir(parents=True)
     (shard / "entries.jsonl").write_text(json.dumps(SECRET) + "\n" + json.dumps(ORDINARY) + "\n")
+    _write_stakes_archive(tmp_path / "chronicle", STAKES_ARCHIVE_ID)
 
     def write(text):
         index.write_text(text)

@@ -908,8 +908,9 @@ def _pass_protected_precheck(principal: str, tool: str, arguments: Any) -> tuple
          included (a write dispatched and then answered 403 has landed).
       2. Refuse a call that addresses a designated record by id or by a prefix.
       3. Refuse a tool nobody has classed as structured or text-producing.
-      4. For a text-producing tool, load the designated bodies so they can be
-         removed from rendered prose; if they cannot be assembled, refuse.
+      4. For a text-producing tool, load the designated bodies AND the stakes
+         note kept beside each one, so both can be removed from rendered
+         prose; if either cannot be assembled, refuse.
 
     Added 2026-12-18 (the hardening). Before it, `/api/call` ran these steps for
     a local seat only, and a pass was checked for its tool name alone, while
@@ -945,7 +946,12 @@ def _pass_protected_precheck(principal: str, tool: str, arguments: Any) -> tuple
     protected_bodies: tuple = ()
     if si.tool_class(tool) == si.TOOL_CLASS_TEXT:
         try:
-            protected_bodies = si.load_protected_bodies(protected_index)
+            # The stakes note beside each record is searched for as well, the
+            # same way the Gemini, ChatGPT and Grok doors already search for
+            # it; one tuple carries both into the post-filter.
+            protected_bodies = si.load_protected_bodies(
+                protected_index
+            ) + si.load_protected_stakes(protected_index)
         except si.ProtectedBodiesUnavailable as exc:
             si.audit(principal, tool, "denied", "protected_bodies_unavailable")
             raise ScopeHTTPException(
@@ -2838,10 +2844,18 @@ async def call_tool_endpoint(
         # ⚠ THE BODIES ARE LOADED BEFORE THE CALL, for the same reason the index
         # is: if they cannot be assembled, the answer is a refusal, and a
         # refusal issued after dispatch is a call that already happened.
+        #
+        # THE STAKES NOTE KEPT BESIDE EACH RECORD IS LOADED WITH THE BODIES
+        # (a follow-up of 2026-12-19). The Stack attaches it to the record
+        # at read time; a renderer that put it into prose was invisible to a
+        # search for the record's own text. Same rule: if it cannot be
+        # assembled, refuse before dispatch.
         protected_bodies: tuple = ()
         if si.tool_class(req.tool) == si.TOOL_CLASS_TEXT:
             try:
-                protected_bodies = si.load_protected_bodies(protected_index)
+                protected_bodies = si.load_protected_bodies(
+                    protected_index
+                ) + si.load_protected_stakes(protected_index)
             except si.ProtectedBodiesUnavailable as exc:
                 si.audit(
                     seat_id, req.tool, "denied", "protected_bodies_unavailable", **_audit_pids

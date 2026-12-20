@@ -72,6 +72,43 @@ SECRET_ID = claim_id(SECRET)
 STAKES_ARCHIVE_ID = "a" * 64
 
 
+# A made-up stakes note for the fixture's designation, kept in a made-up
+# archive layer under the tmp root. Since 2026-12-19 the bridge searches for
+# the stakes note beside each designated record on every text read, and a
+# designation whose note cannot be resolved and verified refuses those reads,
+# so the fixture's archive id must resolve to a real (made-up) note.
+STAKES_NOTE = (
+    "SYNTHETIC STAKES NOTE, invented for this test and kept beside the made-up "
+    "designated record, long enough for the forty-character search window."
+)
+
+
+def _other_note(tag):
+    """A second made-up stakes note, distinct from STAKES_NOTE."""
+    return (
+        f"SYNTHETIC STAKES NOTE {tag}, a second invented note kept beside another "
+        "made-up designation, long enough for the search window."
+    )
+
+
+def _write_stakes_archive(chronicle, archive_id, note=STAKES_NOTE):
+    """Write one made-up archive record and its blob under `chronicle`."""
+    archives = chronicle / "archives"
+    blobs = archives / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
+    blob = blobs / f"{archive_id}.txt"
+    blob.write_text(note, encoding="utf-8")
+    record = {
+        "archive_id": archive_id,
+        "sha256": hashlib.sha256(note.encode("utf-8")).hexdigest(),
+        "path": str(blob),
+        "descriptor": "made-up stakes note",
+    }
+    with (archives / "index.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+    return blob
+
+
 class StampPeer:
     def __init__(self, app, verified):
         self.app, self.verified = app, verified
@@ -116,6 +153,7 @@ def seated(monkeypatch, tmp_path):
     (shard / "entries.jsonl").write_text(
         json.dumps(SECRET) + "\n" + json.dumps(ORDINARY) + "\n"
     )
+    _write_stakes_archive(tmp_path / "chronicle", STAKES_ARCHIVE_ID)
 
     def write(text):
         index.write_text(text)
@@ -345,7 +383,7 @@ def test_the_filtered_result_is_what_gets_CACHED(seated, upstream):
 
 
 def test_a_DESIGNATION_MADE_AFTER_THE_CACHE_WRITE_still_binds_the_replay(
-    seated, upstream
+    seated, upstream, tmp_path
 ):
     """⚠ THE CACHE MUST NOT OUTLIVE A DESIGNATION.
 
@@ -373,6 +411,7 @@ def test_a_DESIGNATION_MADE_AFTER_THE_CACHE_WRITE_still_binds_the_replay(
     assert len(first["result"]["items"]) == 1
 
     # Anthony designates the OTHER record, after the cache entry exists.
+    _write_stakes_archive(tmp_path / "chronicle", "c" * 64, _other_note("c"))
     seated(
         json.dumps(
             {
@@ -512,6 +551,7 @@ def test_a_short_whole_body_is_caught_by_the_containment_rule(seated, upstream, 
     shard.write_text(
         json.dumps(SECRET) + "\n" + json.dumps(ORDINARY) + "\n" + json.dumps(short) + "\n"
     )
+    _write_stakes_archive(tmp_path / "chronicle", "e" * 64, _other_note("e"))
     seated(
         json.dumps({"action": "protect", "claim_id": SECRET_ID,
                     "stakes_archive_id": STAKES_ARCHIVE_ID, "designated_by": "t"}) + "\n"
@@ -548,6 +588,7 @@ def test_a_body_field_NOBODY_LISTED_is_still_a_body(seated, upstream, tmp_path):
     }
     shard = tmp_path / "chronicle" / "insights" / "synthetic-fixture" / "entries.jsonl"
     shard.write_text(json.dumps(record) + "\n" + json.dumps(ORDINARY) + "\n")
+    _write_stakes_archive(tmp_path / "chronicle", "f" * 64, _other_note("f"))
     seated(
         json.dumps({"action": "protect", "claim_id": claim_id(record),
                     "stakes_archive_id": "f" * 64, "designated_by": "t"}) + "\n"
@@ -895,11 +936,12 @@ def test_unprotect_restores_the_record(seated, upstream):
     assert len(body["result"]["items"]) == 1
 
 
-def test_the_index_is_read_fresh_on_every_request(seated, upstream):
+def test_the_index_is_read_fresh_on_every_request(seated, upstream, tmp_path):
     """Designating a record must take effect NOW, not after a cache window or a
     restart. The registry is read fresh for the same reason."""
     upstream["result"] = {"ok": True, "result": {"items": [dict(ORDINARY)]}}
     assert call("recall_insights").json()["withheld_protected"] == 0
+    _write_stakes_archive(tmp_path / "chronicle", "b" * 64, _other_note("b"))
     seated(
         json.dumps(
             {
