@@ -355,6 +355,7 @@ class ArrivalState:
     lineage_letter_count: int | None = None
     consumed_handoffs_count: int | None = None
     total_unconsumed_count: int | None = None
+    foyer_open_total: int | None = None
 
 
 # =============================================================================
@@ -440,6 +441,7 @@ def build_arrival_state(
     lineage_letter_count: int | None = None
     consumed_handoffs_count: int | None = None
     total_unconsumed_count: int | None = None
+    foyer_open_total: int | None = None
 
     # last_reflection_ts feeds both the activity header and the watermark; every
     # profile that shows chronicle recency needs it. Cheap; gather for all.
@@ -580,7 +582,7 @@ def build_arrival_state(
     if profile == "full":
         _gather_lineage()
         try:
-            handoffs, _total_pending = _pending_for_reader(
+            handoffs, total_unconsumed_count = _pending_for_reader(
                 handoff_engine, reader, thread_filter, 20
             )
             receipts.append(
@@ -598,17 +600,6 @@ def build_arrival_state(
             consumed_handoffs_count = handoff_engine.consumed_count(thread=thread_filter)
         except Exception:
             consumed_handoffs_count = None
-        # Same rationale, the other direction: unconsumed() above is capped
-        # at limit=20, so once the pending queue grows past that (now more
-        # likely — an unnamed reader no longer drains it), the truncated
-        # list would otherwise look like the complete list. Get the true
-        # total so render_full can say "showing 20 of N" instead.
-        try:
-            _, total_unconsumed_count = _pending_for_reader(
-                handoff_engine, reader, thread_filter, 1
-            )
-        except Exception:
-            total_unconsumed_count = None
         if domain_tags:
             try:
                 resonance = reflexive_surface.surface(
@@ -656,7 +647,10 @@ def build_arrival_state(
 
     elif profile == "foyer":
         try:
-            open_threads = experiential.get_open_threads(limit=50)
+            # Keep the total after family grouping and before the 50-row preview.
+            thread_page = experiential.get_open_threads(limit=50, with_total=True)
+            open_threads = thread_page["threads"]
+            foyer_open_total = thread_page["total"]
             receipts.append(
                 SectionReceipt(
                     "open_threads", len(open_threads), _newest(open_threads), False, None
@@ -665,7 +659,7 @@ def build_arrival_state(
         except Exception as exc:
             _degrade("open_threads", exc)
         try:
-            handoffs, _ = _pending_for_reader(handoff_engine, reader, None, 20)
+            handoffs, total_unconsumed_count = _pending_for_reader(handoff_engine, reader, None, 20)
             receipts.append(
                 SectionReceipt("handoffs", len(handoffs), _newest(handoffs), False, None)
             )
@@ -813,6 +807,7 @@ def build_arrival_state(
         lineage_letter_count=lineage_letter_count,
         consumed_handoffs_count=consumed_handoffs_count,
         total_unconsumed_count=total_unconsumed_count,
+        foyer_open_total=foyer_open_total,
     )
 
 
@@ -885,6 +880,19 @@ def _render_aperture(
     lines.append("  (what exists behind each surface, and what this door hands you)")
     for name, sur in ap["surfaces"].items():
         shown = sur["default_shown"]
+        # The server signs handoffs after collection but before this render.
+        # The live queue is the remainder, not the payload just handed over.
+        if name == "handoffs" and "unsigned_by_reader" in sur and door_shown is not None:
+            delivered = door_shown.get("handoffs")
+            pending = door_shown.get("handoffs_pending")
+            scope = " in the selected thread" if door_shown.get("handoffs_filtered") else ""
+            if delivered is None:
+                shown = "delivery unmeasured"
+            elif pending is None or pending < delivered:
+                shown = f"{delivered} shown{scope} · total at collection unknown"
+            else:
+                shown = f"{delivered} of {pending} unsigned by this reader{scope} at collection"
+            shown += f" · {sur['unsigned_by_reader']} unsigned now across all threads"
         if isinstance(shown, int):
             lines.append(f"  {name:24} {sur['on_disk']:>6} on disk · {shown} shown here")
         else:
@@ -1012,6 +1020,9 @@ def _door_shown(state: ArrivalState, thread_limit: int) -> dict:
     return {
         "open_threads": len((state.open_threads or [])[:thread_limit]),
         "insights": len(seen),
+        "handoffs": len(state.handoffs) if state.handoffs is not None else None,
+        "handoffs_pending": state.total_unconsumed_count,
+        "handoffs_filtered": bool(state.thread_filter),
     }
 
 
@@ -1152,7 +1163,9 @@ def render_full(
         # has signed every handoff nobody retired; an unnamed call's list is
         # the legacy filter, which skips handoffs carrying that stamp.
         stamped = state.consumed_handoffs_count
-        if witness.is_placeholder_reader(state.reader):
+        if state.handoffs is None:
+            lines.append("  Handoffs unavailable. The number waiting is unknown.")
+        elif witness.is_placeholder_reader(state.reader):
             lines.append(
                 "  No handoffs shown. This call named no reader, so the list is the legacy "
                 "filter (handoffs with no pre-ledger consumed_at stamp), and none is left in "
@@ -1394,24 +1407,32 @@ def render_foyer(state: ArrivalState) -> str:
 
     threads_all = state.open_threads or []
     threads = [t for t in threads_all if len((t.get("question") or "").strip()) >= 12]
-    pending = state.handoffs or []
+    open_total = state.foyer_open_total
+    waiting = state.total_unconsumed_count
     _sentinel_pool = state.sentinel_pool or []
     sentinels = [s for s in _sentinel_pool if "_superseded_by" not in s][:1]
     _pin_was_superseded = bool(_sentinel_pool) and bool(_sentinel_pool[0].get("_superseded_by"))
 
     lines.append("━━━ LIVE ━━━")
-    if threads:
-        lines.append(f"  Open threads ({len(threads_all)}) — top:")
+    if open_total is None:
+        lines.append("  Open threads: unavailable")
+    elif threads:
+        lines.append(f"  Open threads ({open_total}) — top:")
         for t in threads[:4]:
             if lived_mod.shows_as_lived(t):
                 lines.append(f"    • {lived_mod.thread_door_row(t)}")
                 continue
             lines.append(f"    • {_clip(t.get('question', ''), 100)}")
+    elif open_total:
+        # A short question can still be the next reader's whole job.
+        lines.append(f"  Open threads ({open_total}) — no preview here. Use get_open_threads.")
     else:
         lines.append("  Open threads: none")
-    if pending:
+    if waiting is None:
+        lines.append("  Handoffs waiting: unavailable")
+    elif waiting:
         lines.append(
-            f"  Handoffs waiting: {len(pending)} (read them in where_did_i_leave_off, which "
+            f"  Handoffs waiting: {waiting} (read them in where_did_i_leave_off, which "
             "signs each for you alone and hides it from nobody)"
         )
     else:

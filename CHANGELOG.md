@@ -32,6 +32,10 @@ A hardening of the doors that face outside the owner's machine, done on 2026-12-
 - **A read at the ChatGPT or Grok door looks different in the default position.** It ends with one line stating how many protected items were held back, zero included, and a result that is not a string is returned as JSON text (it was Python's text form). With that door's setting at `whole-with-stakes` a read is returned exactly as before.
 - **`SECURITY.md` and `bridge/SECURITY.md` are current:** the supported line is 2.1.x, the bridge's page no longer describes a separate repository, and each boundary was checked against the code.
 
+### Fixed
+
+- **The arrival doors report true counts.** The summary from `arrive` gives the true number of open threads and of handoffs waiting, not the size of its preview; it says "none" only when the total is zero, and says a count is unavailable when the read fails. `where_did_i_leave_off` tells the handoffs it shows on that read apart from those still waiting, and says so when its handoff read fails.
+
 ### Not closed by this work
 
 - When an owner opens sign-in at the ChatGPT or Grok door, an approval proves the consent page was shown, not that the owner approved; these doors have no confirmation on the owner's phone. A test marked as an expected failure holds this until it is closed.
