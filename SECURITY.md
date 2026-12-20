@@ -130,8 +130,22 @@ result that is not plain text is returned as JSON text.
   is removed from text the Stack renders. If the list of protected records
   cannot be read, the call is refused. Before this work these checks ran for a
   local seat only. The owner's own credential reads the owner's own records,
-  as before. What the text search on this path does not cover yet is named
-  below.
+  as before. The next item covers the note kept beside a protected record;
+  what the text checks on this path still do not do is named below.
+- **The note kept beside a protected record, on the bridge's own two paths (a
+  follow-up of 2026-12-19).** A protected record has a body and a note the
+  owner keeps beside it (its stakes). On a local seat and on a scoped pass, a
+  read the code classes as producing text now searches its answer for that
+  note as well as for the body, and removes it from the rendered text, from
+  the error string and from a replayed answer. Reads that return structure
+  are covered by the entry filter, as before: an entry that carries its
+  stakes is dropped whole. It fails closed: if a note cannot be loaded or
+  verified, or is too short to search for, every text read on those two paths
+  is refused before it is sent to the Stack, until the note is repaired. Such
+  a refusal names at most the first twelve characters of the note's archive
+  id and the reason, never the note's text. The archive index is read again on
+  each such read, so a new designation takes effect at once. The owner's own
+  credential reads as before.
 - **Protected records at the ChatGPT and Grok doors.** Both doors now hold
   protected records back by default, by the same steps the Gemini and LM
   Studio doors use, and refuse the whole read when they cannot be sure. While
@@ -197,16 +211,11 @@ One door's setting does not change the other door.
   copied into something else, it is found by matching the text, and matching
   has limits: a short excerpt of a longer record, or text that was reworded,
   is not recognised.
-- **On the bridge's own two paths the text search covers the body only.** A
-  protected record has a body and a note the owner keeps beside it (its
-  stakes). On every path the body is removed from rendered text. At the four
-  doors (ChatGPT, Grok, Gemini, LM Studio) the stakes text is searched for as
-  well. On the bridge's own two paths, a local seat and a scoped pass, an
-  entry that carries its stakes is dropped whole, but stakes text printed into
-  rendered text is not searched for there yet. The four doors also check the
-  finished text once more before it leaves; the bridge's two paths do not have
-  that last check. Loading the stakes on those two paths is first on the
-  follow-up list.
+- **On the bridge's own two paths the finished text is not checked once
+  more.** At the four doors (ChatGPT, Grok, Gemini, LM Studio), while a door
+  holds protected records back (its default), the finished text is checked
+  once more before it leaves; the bridge's two paths, a local seat and a
+  scoped pass, do not have that last check.
 - **With sign-in opened at the ChatGPT door, an unfinished registration can
   be displaced.** That door's registry of clients has a limit. When it is
   full, the oldest registration that holds no pass makes room for a new one,

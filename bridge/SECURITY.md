@@ -92,9 +92,17 @@ prefix) are least-privilege and revocable: at no scope may one mint or revoke
 tokens, set policy, or reach the protected drawer. Since 2026-12-18 the
 protected-records checks that ran for a local seat run on every scoped token
 as well, before the call and on the answer, and refuse when they cannot be
-sure. The root page says what those checks do, where text matching stops, and
-what the text search on the seat and pass paths does not cover yet (the note
-kept beside a protected record, when it is printed into rendered text).
+sure. Since 2026-12-19, on the seat and pass paths, the answer to a read the
+code classes as producing text is also searched for the note kept beside each
+protected record (its stakes), which is removed from it as the record's own
+text is; reads that return structure are covered by the entry filter, as
+before. If a note cannot be loaded or verified, text reads on those two paths
+are refused until it is repaired, and the refusal names at most a short prefix
+of the note's archive id and the reason, never the note's text. The archive
+index is read again on each such read. The root page says what those checks
+do, where text matching stops, and what the seat and pass paths still do not
+do (a last look at the finished text, which the four doors have while they
+hold protected records back).
 Session tokens are stored as
 sha256 only — plaintext exists in exactly one poll response and nowhere else,
 which also means **a lost session token cannot be recovered, only revoked and

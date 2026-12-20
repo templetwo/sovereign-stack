@@ -817,6 +817,7 @@ try:
         ProtectedBodiesUnavailable,
         _iter_chronicle_files,
         load_protected_bodies,
+        load_protected_stakes,
         _grams,
         _redact_string,
         redact_protected_text,
@@ -860,6 +861,9 @@ except Exception as _guard_import_error:  # noqa: BLE001 - fail closed at use, n
         raise ProtectedIndexUnreadable(_GUARD_UNAVAILABLE)
 
     def load_protected_bodies(index):
+        raise ProtectedBodiesUnavailable(_GUARD_UNAVAILABLE)
+
+    def load_protected_stakes(index):
         raise ProtectedBodiesUnavailable(_GUARD_UNAVAILABLE)
 
     def filter_protected(payload, index):
