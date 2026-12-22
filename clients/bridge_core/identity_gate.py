@@ -245,7 +245,7 @@ async def send_401(
         reason: human-readable reason (also used as error_description)
         realm: protection realm (advertised to client)
         resource_metadata_url: URL of the protected-resource metadata document
-            (e.g. https://stack.templetwo.com/grok/.well-known/oauth-protected-resource).
+            (e.g. https://stack.example/grok/.well-known/oauth-protected-resource).
             Required for OAuth-discovery to work end-to-end.
     """
     # Build WWW-Authenticate per RFC 6750 + MCP auth spec

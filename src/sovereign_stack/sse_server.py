@@ -33,6 +33,7 @@ from starlette.routing import Route
 # Import the existing sovereign-stack server
 from .dispatch_context import CALLER_IDENTITY_CHANNEL as _CALLER_IDENTITY_CHANNEL
 from .dispatch_context import reset_caller_seat, set_caller_seat
+from .public_address import door_not_set_up
 from .server import server as sovereign_server
 
 # Optional: OpenAI bridge filtered endpoint.
@@ -64,6 +65,9 @@ try:
     )
     from openai_bridge.oauth import (
         handle_token as handle_openai_oauth_token,
+    )
+    from openai_bridge.oauth import (
+        resource_metadata_url as _openai_resource_metadata_url,
     )
 
     _BRIDGE_ENABLED = True
@@ -116,6 +120,7 @@ except ImportError as _grok_e:
 # Claude bridge — native surface over Streamable HTTP, OAuth 2.1-gated.
 # Independently importable; failure doesn't disable the other bridges.
 try:
+    from claude_bridge import oauth as _claude_oauth
     from claude_bridge.manifest import MANIFEST as CLAUDE_MANIFEST
     from claude_bridge.mcp_native import handle_claude_mcp
     from claude_bridge.mcp_native import session_manager as claude_session_manager
@@ -147,6 +152,7 @@ except Exception as _claude_e:
     # must disable the claude bridge, never collapse the whole SSE server
     # (all bridges + native /sse). Fail closed with a warning.
     _CLAUDE_BRIDGE_ENABLED = False
+    _claude_oauth = None
     handle_claude_mcp = None
     claude_session_manager = None
     handle_claude_oauth_authorize = None
@@ -1097,7 +1103,7 @@ class SovereignAsgiMiddleware:
                     send,
                     _gate.reason or "Unauthorized",
                     realm="Sovereign Stack OpenAI Bridge",
-                    resource_metadata_url="https://stack.templetwo.com/openai/.well-known/oauth-protected-resource",
+                    resource_metadata_url=_openai_resource_metadata_url(),
                 )
             else:
                 await handle_openai_sse(scope, receive, send)
@@ -1110,7 +1116,7 @@ class SovereignAsgiMiddleware:
                     send,
                     _gate.reason or "Unauthorized",
                     realm="Sovereign Stack OpenAI Bridge",
-                    resource_metadata_url="https://stack.templetwo.com/openai/.well-known/oauth-protected-resource",
+                    resource_metadata_url=_openai_resource_metadata_url(),
                 )
             else:
                 await handle_openai_messages(scope, receive, send)
@@ -1265,6 +1271,10 @@ async def gemini_bridge_info(request: Request) -> JSONResponse:
     """Door manifest: what /gemini/mcp serves and the protected mode in force."""
     if not _GEMINI_BRIDGE_ENABLED:
         return JSONResponse({"error": "Gemini door not loaded"}, status_code=503)
+    if _gemini_oauth.BRIDGE_ISSUER is None:
+        # The manifest is the door's address and how to sign in there; with no
+        # address set there is none to give (2026-12-22).
+        return JSONResponse(door_not_set_up("gemini"), status_code=503)
     return JSONResponse(_gemini_manifest())
 
 
@@ -1297,6 +1307,9 @@ async def claude_bridge_info(request: Request) -> JSONResponse:
     """Bridge manifest — what's exposed on /claude/mcp."""
     if not _CLAUDE_BRIDGE_ENABLED:
         return JSONResponse({"error": "Claude bridge not loaded"}, status_code=503)
+    if _claude_oauth.BRIDGE_ISSUER is None:
+        # As /gemini/info: no address set, so no address given (2026-12-22).
+        return JSONResponse(door_not_set_up("claude"), status_code=503)
     return JSONResponse(CLAUDE_MANIFEST)
 
 

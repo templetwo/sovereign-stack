@@ -12,7 +12,8 @@ Essential setup and usage guides:
 
 - **[QUICKSTART_CLAUDE.md](guides/QUICKSTART_CLAUDE.md)** - Quick start for Claude instances
 - **[FOR_CLAUDE.md](guides/FOR_CLAUDE.md)** - What Sovereign Stack means for Claude
-- **[CLOUDFLARE_TUNNEL_SETUP.md](guides/CLOUDFLARE_TUNNEL_SETUP.md)** - Always-on remote access setup
+- **[START_YOUR_OWN.md, step 9](START_YOUR_OWN.md#9-reach-it-from-anywhere)** - Reach your Stack from a phone or a cloud AI
+- **[CLOUDFLARE_TUNNEL_SETUP.md](guides/CLOUDFLARE_TUNNEL_SETUP.md)** - Older remote access page (wrong port; use the step above)
 - **[MCP_SETUP.md](guides/MCP_SETUP.md)** - Model Context Protocol configuration
 - **[DEBUGGING_CROSS_DEVICE_SSE.md](guides/DEBUGGING_CROSS_DEVICE_SSE.md)** - SSE troubleshooting
 - **[REQUIREMENTS.md](guides/REQUIREMENTS.md)** - System requirements

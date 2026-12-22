@@ -39,7 +39,6 @@ two pending-caps are already disjoint regardless of file layout.
 
 from __future__ import annotations
 
-import os
 import secrets
 import sqlite3
 import time
@@ -47,6 +46,16 @@ from datetime import datetime, timezone
 
 import arrival_gate as ag
 import session_tokens as st
+
+# Guarded like owner_text.py: on a bridge with no Stack beside it there is no
+# Gemini door to name either, and the label keeps the Claude wording.
+try:
+    from sovereign_stack.public_address import door_address
+except Exception:  # noqa: BLE001 - any failure reads as "no address set"
+
+    def door_address(door: str) -> str | None:
+        return None
+
 
 PENDING_WINDOW_SECONDS = 900  # 15 min, same window as arrival (spec §12 parity)
 POLL_INTERVAL_SECONDS = 5
@@ -342,15 +351,15 @@ GEMINI_DOOR_LABEL = "Gemini door"
 CLAUDE_CONNECTOR_LABEL = "Claude connector"
 
 
-def gemini_door_audience() -> str:
+def gemini_door_audience() -> str | None:
     """The Gemini door's own address, as the door itself builds it
-    (clients/gemini_bridge/oauth.py: CANONICAL_RESOURCE = GEMINI_BRIDGE_ISSUER
-    + "/mcp", with the same environment name and default). Read at call time.
-    If the door's issuer is ever set in the SSE's environment, the bridge's
-    environment must carry the same value, or the label falls back to the
-    Claude wording."""
-    issuer = os.environ.get("GEMINI_BRIDGE_ISSUER", "https://stack.templetwo.com/gemini")
-    return f"{issuer}/mcp"
+    (clients/gemini_bridge/oauth.py CANONICAL_RESOURCE, through the same reader:
+    GEMINI_BRIDGE_ISSUER, else PUBLIC_BASE_URL + "/gemini"), or None when neither
+    is set. Read at call time. The Stack and the bridge are two processes: both
+    must be given the same values (bridge.py loads both names from the
+    credential file), or the label falls back to the Claude wording."""
+    issuer = door_address("gemini")
+    return f"{issuer}/mcp" if issuer else None
 
 
 def door_label(audience: str | None) -> str:
@@ -361,6 +370,8 @@ def door_label(audience: str | None) -> str:
     if not isinstance(audience, str):
         return CLAUDE_CONNECTOR_LABEL
     own = gemini_door_audience()
+    if own is None:
+        return CLAUDE_CONNECTOR_LABEL
     if audience == own or audience == own + "/":
         return GEMINI_DOOR_LABEL
     return CLAUDE_CONNECTOR_LABEL

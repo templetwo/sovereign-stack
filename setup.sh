@@ -92,8 +92,14 @@ echo '   {
      }
    }'
 echo ""
-echo "2️⃣  Always-On Access (Optional):"
+echo "2️⃣  Start the Stack and the bridge on this Mac:"
 echo "   ./start_always_on.sh"
+echo "   (it needs the settings file first: docs/START_YOUR_OWN.md, step 4)"
+echo ""
+echo "   To reach it from your phone or a cloud AI as well (optional), you need"
+echo "   cloudflared, a free Cloudflare account, a domain name on Cloudflare, and"
+echo "   the ntfy app for phone approval: docs/START_YOUR_OWN.md, step 9."
+echo "   Using it only on this Mac needs none of those."
 echo ""
 echo "3️⃣  Restart Claude Desktop and you're ready!"
 echo ""

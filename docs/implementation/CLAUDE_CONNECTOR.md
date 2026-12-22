@@ -62,7 +62,7 @@ Claude Code dev.
 | Spec item | Implementation | Where |
 |---|---|---|
 | (1) Streamable HTTP transport | `StreamableHTTPSessionManager` (mcp 1.26.0), **stateless mode**, over the native `sovereign_server` via a delegating `Server` wrapper | `clients/claude_bridge/mcp_native.py`; lifespan + routes in `src/sovereign_stack/sse_server.py` |
-| (2) RFC 8707 audience binding | `resource` parsed+validated at /authorize and /token (`invalid_target` on mismatch); every token carries `audience`; the route gate (`load_valid_access`) refuses any token whose audience ≠ `https://stack.templetwo.com/claude/mcp` | `clients/claude_bridge/oauth.py` |
+| (2) RFC 8707 audience binding | `resource` parsed+validated at /authorize and /token (`invalid_target` on mismatch); every token carries `audience`; the route gate (`load_valid_access`) refuses any token whose audience ≠ `https://stack.example/claude/mcp` | `clients/claude_bridge/oauth.py` |
 | (3) PKCE S256 mandatory | Missing challenge or non-S256 method rejected at /authorize GET, /authorize POST (re-validation), and /token (`_verify_pkce_s256`, no plain path exists) | `oauth.py` |
 | (4) Reuse OpenAI OAuth machinery | Forked from `openai_bridge/oauth.py`: DCR, consent page, discovery docs, storage primitives, single-use 10-min codes, `register_token_validator` | `oauth.py` |
 | (5) Redirect URIs | Pinned exact-match: `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, plus RFC 8252 loopback (http on 127.0.0.1/localhost/::1 only) for Claude Code; enforced at DCR **and** authorize | `oauth.py` |
@@ -86,7 +86,8 @@ quadruple-duty already and must not gain a public route).
 | `CLAUDE_ELEVATION_TTL` | `900` | Max age of an unused elevation before it re-prompts. |
 | `CLAUDE_MAX_REGISTERED_CLIENTS` | `50` | DCR registry cap (LRU-evicts stale unused clients when full). |
 | `CLAUDE_MAX_OAUTH_BODY_BYTES` | `65536` | Hard body cap on the OAuth POST endpoints. |
-| `CLAUDE_BRIDGE_ISSUER` | `https://stack.templetwo.com/claude` | OAuth issuer / resource base. |
+| `CLAUDE_BRIDGE_ISSUER` | *(unset)* | OAuth issuer / resource base, as this door's own setting. |
+| `PUBLIC_BASE_URL` | *(unset)* | Used when `CLAUDE_BRIDGE_ISSUER` is not set: the issuer is then this address plus `/claude`. With neither set the door is not set up: discovery, sign-in and `/claude/info` answer 503 naming both settings. There is no built-in address (since 2026-12-22). The Stack reads both from the environment it is started with. |
 
 `CLAUDE_AUTHORIZE_SECRET` is **retired** (2026-07 phone-tap swap) — the
 operator passphrase no longer exists, and no `CLAUDE_AUTHORIZE_NONCE_KEY` or
@@ -145,6 +146,10 @@ posture instead, move those two into `DESTRUCTIVE_TOOLS` — one-line change.
 
 ## Deploy runbook (Anthony / HQ only)
 
+> Setting up your own Stack? Follow [START_YOUR_OWN.md](../START_YOUR_OWN.md), step 9,
+> instead. This is the original deployment's runbook of July 2026; `stack.example`
+> stands for the owner's own address.
+
 The code path is inert until deployed: routes exist only in the new sse
 process, and public reachability requires the tunnel ingress addition.
 
@@ -159,28 +164,22 @@ process, and public reachability requires the tunnel ingress addition.
    `NTFY_TOPIC` / `NTFY_SERVER` / `ARRIVAL_DECIDE_SECRET` /
    `ARRIVAL_GATE_ENABLED` — connector-authorize reuses the arrival gate
    verbatim, no new bridge secrets.
-3. **Cloudflared ingress** — add to `~/.cloudflared/config.yml` *before* the
-   `service: http://localhost:8100` catch-all (paths are unanchored regexes;
-   these two rules cover all /claude/* and the root well-known forms):
+3. **Cloudflared ingress** (rewritten 2026-12-22; read from the code, not run end to
+   end). Paths that begin `/api/` go to the bridge, everything else to the Stack. That
+   covers `/claude/...` and the root `/.well-known/...claude` forms, which the Stack
+   answers, and the approval page, which the bridge answers:
 
    ```yaml
-     - hostname: stack.templetwo.com
-       path: /claude/
-       service: http://localhost:3434
-       originRequest:
-         noTLSVerify: true
-         disableChunkedEncoding: true
-     - hostname: stack.templetwo.com
-       path: /.well-known/.*claude
-       service: http://localhost:3434
-       originRequest:
-         noTLSVerify: true
+   ingress:
+     - hostname: stack.example
+       path: ^/api/
+       service: http://127.0.0.1:8100
+     - hostname: stack.example
+       service: http://127.0.0.1:3434
+     - service: http_status:404
    ```
 
-   (The `/.well-known/.*claude` rule is scoped to the claude discovery forms so
-   it doesn't disturb the existing openai/grok well-known routes or send other
-   root well-knowns to 3434; without it those claude discovery probes 404 at the
-   8100 FastAPI catch-all — the #4030 retry-loop fuel.)
+   The whole setup is in [START_YOUR_OWN.md](../START_YOUR_OWN.md), step 9.
 4. **Reinstall editable, then restart the SSE with a full plist reload — NOT
    `kickstart -k`.** The plist's `EnvironmentVariables` block changed (a key
    was removed); `kickstart -k` restarts the process without reloading the
@@ -188,7 +187,7 @@ process, and public reachability requires the tunnel ingress addition.
    running env and the swap would look like it didn't take:
 
    ```bash
-   cd ~/sovereign-stack && ./venv/bin/pip install -e . --no-deps -q
+   cd <YOUR-CLONE> && ./venv/bin/pip install -e . --no-deps -q
    launchctl bootout gui/$(id -u)/com.templetwo.sovereign-sse
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.templetwo.sovereign-sse.plist
    launchctl kickstart -k gui/$(id -u)/com.templetwo.sovereign-bridge   # code-only change; re-reads its own env file
@@ -200,10 +199,10 @@ process, and public reachability requires the tunnel ingress addition.
    curl -s http://127.0.0.1:3434/claude/info | head -c 300
    curl -s http://127.0.0.1:3434/claude/.well-known/oauth-authorization-server
    curl -si -X POST http://127.0.0.1:3434/claude/mcp | head -5   # expect 401 + WWW-Authenticate
-   curl -s https://stack.templetwo.com/.well-known/oauth-protected-resource/claude/mcp
+   curl -s https://stack.example/.well-known/oauth-protected-resource/claude/mcp
    ```
 6. **Connect claude.ai:** Settings → Connectors → Add custom connector →
-   `https://stack.templetwo.com/claude/mcp`. A "check your phone" waiting
+   `https://stack.example/claude/mcp`. A "check your phone" waiting
    page opens in your browser; approve the ntfy push on your phone — that is
    the human gate for the initial grant. (Acceptance test per HQ ruling:
    confirm the waiting page holds through a real tap over ~15 minutes before

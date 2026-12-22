@@ -6,6 +6,9 @@
 
 set -euo pipefail
 
+# The logs are for this user only.
+umask 077
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INTERVAL="${1:-30}"  # Check interval in seconds
 
@@ -16,20 +19,23 @@ NC='\033[0m'
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
 
-check_sse() {
-    ps aux | grep sovereign-sse | grep -v grep | awk '{print $2}'
-}
+# shellcheck source=scripts/services.sh
+. "$SCRIPT_DIR/services.sh"
 
-check_tunnel() {
-    ps aux | grep "cloudflared tunnel run" | grep -v grep | awk '{print $2}'
-}
+# What looks like each service. This script signals nothing itself; `manage
+# restart` does, by the rules in services.sh.
+check_sse() { seen stack; }
+check_tunnel() { seen tunnel; }
 
 health_check() {
-    curl -s -m 2 http://localhost:3434/health 2>/dev/null | grep -q "healthy"
+    local_curl http://127.0.0.1:3434/health 2>/dev/null | grep -q "healthy"
 }
 
 log "Starting sovereign-stack monitor (interval: ${INTERVAL}s)"
 log "Press Ctrl+C to stop"
+if [[ -z "$(tunnel_name)" ]]; then
+    log "Tunnel: not set (no tunnel in ~/.cloudflared/config.yml), so only the SSE server is watched"
+fi
 echo ""
 
 while true; do
@@ -39,7 +45,7 @@ while true; do
     # Check SSE server
     if [[ -z "$SSE_PID" ]]; then
         log "❌ SSE server down - restarting..."
-        "$SCRIPT_DIR/manage" start > /dev/null 2>&1
+        "$SCRIPT_DIR/manage" start > /dev/null 2>&1 || true
         sleep 3
         if [[ -n "$(check_sse)" ]]; then
             log "✅ SSE server restarted (PID: $(check_sse))"
@@ -48,7 +54,7 @@ while true; do
         fi
     elif ! health_check; then
         log "⚠️  SSE server unhealthy - restarting..."
-        "$SCRIPT_DIR/manage" restart > /dev/null 2>&1
+        "$SCRIPT_DIR/manage" restart > /dev/null 2>&1 || true
         sleep 3
         if health_check; then
             log "✅ SSE server healthy again"
@@ -58,11 +64,13 @@ while true; do
     fi
 
     # Check tunnel
-    if [[ -z "$TUNNEL_PID" ]]; then
+    # Asked again here: `manage start` above starts the tunnel too.
+    if [[ -n "$(tunnel_name)" && -z "$(check_tunnel)" ]]; then
         log "❌ Tunnel down - restarting..."
-        nohup cloudflared tunnel run sovereign-stack > ~/.sovereign/tunnel.log 2>&1 &
-        sleep 3
-        if [[ -n "$(check_tunnel)" ]]; then
+        prepare_logs
+        if ! start_tunnel; then
+            log "❌ Tunnel not started (see above); trying again at the next check"
+        elif sleep 3; [[ -n "$(check_tunnel)" ]]; then
             log "✅ Tunnel restarted (PID: $(check_tunnel))"
         else
             log "❌ Tunnel restart failed"
@@ -70,8 +78,8 @@ while true; do
     fi
 
     # Status update
-    if [[ -n "$SSE_PID" ]] && [[ -n "$TUNNEL_PID" ]]; then
-        echo -ne "\r[$(date '+%H:%M:%S')] ✓ SSE: $SSE_PID | Tunnel: $TUNNEL_PID | Next check in ${INTERVAL}s"
+    if [[ -n "$SSE_PID" ]] && [[ -n "$TUNNEL_PID" || -z "$(tunnel_name)" ]]; then
+        echo -ne "\r[$(date '+%H:%M:%S')] ✓ SSE: $SSE_PID | Tunnel: ${TUNNEL_PID:-not set} | Next check in ${INTERVAL}s"
     fi
 
     sleep "$INTERVAL"

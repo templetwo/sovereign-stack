@@ -33,6 +33,12 @@ from clients.claude_bridge import oauth, tiers  # noqa: E402
 from clients.grok_bridge import oauth as grok_oauth  # noqa: E402
 from clients.openai_bridge import oauth as openai_oauth  # noqa: E402
 
+# The door takes its address from the owner's settings when it is imported, which
+# `python -m` does before this file runs. This test needs an address, not the
+# owner's: a made-up one, whatever is set.
+oauth.BRIDGE_ISSUER = "https://stack.example/claude"
+oauth.CANONICAL_RESOURCE = f"{oauth.BRIDGE_ISSUER}/mcp"
+
 PASS = "\033[92mPASS\033[0m"
 FAIL = "\033[91mFAIL\033[0m"
 

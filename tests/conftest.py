@@ -65,6 +65,16 @@ import pytest
 # tests drive PushLink.tick() directly; the poller stays off for the suite.
 os.environ.setdefault("HQ_PUSH_DISABLED", "1")
 
+# THE SUITE'S DOORS HAVE A MADE-UP ADDRESS (2026-12-22). The four sign-in doors
+# take their public address from the owner's settings when they are imported and
+# have no built-in one, so the suite sets one here, before any test module loads
+# them. Assigned, not defaulted, and the doors' own settings are cleared: a run
+# must never depend on, or publish, the address of whoever runs it. What a door
+# does with nothing set is tested in a fresh Python (tests/test_door_addresses.py).
+os.environ["PUBLIC_BASE_URL"] = "https://stack.example"
+for _name in ("CLAUDE", "GEMINI", "OPENAI", "GROK"):
+    os.environ.pop(f"{_name}_BRIDGE_ISSUER", None)
+
 
 # ── NO TEST READS OR WRITES THE LIVE RECORD (housekeeping build, 2026-12-02) ─
 #

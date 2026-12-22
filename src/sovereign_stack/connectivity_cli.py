@@ -20,6 +20,7 @@ from .connectivity import (
     ENDPOINTS,
     STATUS_DEGRADED,
     STATUS_DOWN,
+    STATUS_NOT_SET,
     STATUS_OK,
     STATUS_STALE,
     STATUS_UNKNOWN,
@@ -42,6 +43,7 @@ _STATUS_GLYPH = {
     STATUS_DOWN: "✗",
     STATUS_STALE: "·",
     STATUS_UNKNOWN: "?",
+    STATUS_NOT_SET: "-",
 }
 
 

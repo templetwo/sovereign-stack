@@ -10,6 +10,10 @@ differ, the README is right.
 - Python 3.12 (3.10 or later for the Stack; the bridge needs 3.11 or later).
 - [Claude Code](https://claude.com/claude-code).
 - git.
+- Only if you want to reach your Stack from outside its own Mac, from your phone
+  or a cloud AI: the `cloudflared` program, a free Cloudflare account, and a
+  domain name of your own added to it; and the ntfy app on your phone, for
+  approving. A Stack used only on its own Mac needs none of these.
 
 ## How to start
 

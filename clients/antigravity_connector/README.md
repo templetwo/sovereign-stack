@@ -8,22 +8,22 @@ It allows external editors and agents — like Google Antigravity / Gemini — t
 
 ## MCP Server Registration
 
-To register this connector as an MCP server, add the following snippet to your editor's MCP server configuration (e.g., `claude_desktop_config.json` or your local workspace agent setup):
+To register this connector as an MCP server, add the following snippet to your editor's MCP server configuration (e.g., `claude_desktop_config.json` or your local workspace agent setup). Put the full path of this repository's folder where it says `<YOUR-CLONE>`, and of your home folder where it says `<YOUR-HOME>`:
 
 ```json
 {
   "mcpServers": {
     "sovereign-stack-antigravity": {
       "type": "stdio",
-      "command": "/Users/vaquez/.gemini/antigravity/scratch/sovereign-stack/venv/bin/python",
+      "command": "<YOUR-CLONE>/venv/bin/python",
       "args": [
-        "/Users/vaquez/.gemini/antigravity/scratch/sovereign-stack/clients/antigravity_connector/sovereign_connector.py",
+        "<YOUR-CLONE>/clients/antigravity_connector/sovereign_connector.py",
         "--substrate",
         "gemini-antigravity"
       ],
       "env": {
-        "SOVEREIGN_BIN": "/Users/vaquez/.gemini/antigravity/scratch/sovereign-stack/venv/bin/sovereign",
-        "SOVEREIGN_ROOT": "/Users/vaquez/.sovereign",
+        "SOVEREIGN_BIN": "<YOUR-CLONE>/venv/bin/sovereign",
+        "SOVEREIGN_ROOT": "<YOUR-HOME>/.sovereign",
         "source-instance": "gemini-antigravity-2026-05-27"
       }
     }

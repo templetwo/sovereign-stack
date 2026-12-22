@@ -15,6 +15,14 @@ from .tiers import DESTRUCTIVE_TOOLS
 # owner-everywhere build, 2026-12-01; sovereign_stack.owner).
 _OWNER = read_owner()
 
+
+
+def _at(path: str) -> str | None:
+    """An endpoint of this door; None when the door is not set up. /claude/info
+    then answers with that refusal and never publishes this manifest."""
+    return f"{BRIDGE_ISSUER}{path}" if BRIDGE_ISSUER else None
+
+
 MANIFEST = {
     "bridge": "claude-ai-bridge",
     "description": (
@@ -28,10 +36,10 @@ MANIFEST = {
     "authorization": {
         "type": "oauth2.1",
         "issuer": BRIDGE_ISSUER,
-        "authorization_endpoint": f"{BRIDGE_ISSUER}/oauth/authorize",
-        "token_endpoint": f"{BRIDGE_ISSUER}/oauth/token",
-        "registration_endpoint": f"{BRIDGE_ISSUER}/oauth/register",
-        "revocation_endpoint": f"{BRIDGE_ISSUER}/oauth/revoke",
+        "authorization_endpoint": _at("/oauth/authorize"),
+        "token_endpoint": _at("/oauth/token"),
+        "registration_endpoint": _at("/oauth/register"),
+        "revocation_endpoint": _at("/oauth/revoke"),
         "pkce": "S256 (mandatory)",
         "audience_binding": "RFC 8707 — tokens are bound to the mcp_endpoint and refused elsewhere",
         "access_token_ttl_seconds": ACCESS_TOKEN_TTL_SECONDS,

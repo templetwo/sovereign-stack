@@ -5,9 +5,15 @@ byte-identical to version 2.0.3; for the Gemini door's audience they name it."""
 from __future__ import annotations
 
 import approval_gate as apg
+import pytest
 
-CLAUDE_AUD = "https://stack.templetwo.com/claude/mcp"
-GEMINI_AUD = "https://stack.templetwo.com/gemini/mcp"
+CLAUDE_AUD = "https://stack.example/claude/mcp"
+GEMINI_AUD = "https://stack.example/gemini/mcp"
+
+
+@pytest.fixture(autouse=True)
+def _the_doors_address(monkeypatch):
+    monkeypatch.setenv("GEMINI_BRIDGE_ISSUER", "https://stack.example/gemini")
 
 
 def _req(audience, summary=""):
@@ -43,6 +49,6 @@ def test_gemini_audience_names_the_gemini_door(monkeypatch):
 
 
 def test_only_the_gemini_mcp_path_changes_the_label():
-    assert apg.door_label("https://stack.templetwo.com/gemini/mcp/") == "Gemini door"
-    for aud in ("https://stack.templetwo.com/gemini", "https://x/gemini/mcpx", "https://x/claude/mcp"):
+    assert apg.door_label("https://stack.example/gemini/mcp/") == "Gemini door"
+    for aud in ("https://stack.example/gemini", "https://x/gemini/mcpx", "https://x/claude/mcp"):
         assert apg.door_label(aud) == "Claude connector"

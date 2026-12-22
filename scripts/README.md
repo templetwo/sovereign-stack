@@ -2,6 +2,94 @@
 
 Utility scripts for working with sovereign-stack.
 
+## Startup files
+
+Three launchd templates bring the Stack back when you log in, and start a service
+again if it stops. They have been checked as valid files; **nobody has yet loaded
+them on a new Mac and restarted it.**
+
+| Template | Runs |
+|---|---|
+| `com.templetwo.sovereign-sse.plist.template` | the Stack, port 3434, through `scripts/start_stack.sh`, which loads your settings file first |
+| `com.templetwo.sovereign-bridge.plist.template` | the bridge, port 8100, through `scripts/start_bridge.sh`, which does the same |
+| `com.templetwo.cloudflared-tunnel.plist.template` | your named tunnel, through `scripts/start_tunnel.sh`; only if you reach the Stack from outside |
+
+All three wrappers first look at ports 3434 and 8100. If something holds one that cannot be
+confirmed to be your own Stack or bridge, they start nothing and say why in the log;
+launchd tries again by itself. The tunnel's wrapper also waits, in the same way, until both
+your Stack and your bridge are up, so a few "The tunnel was not started" lines in its log
+just after a login are expected.
+
+The job names are the ones the health tools look for, so keep them.
+
+**These are jobs of the logged-in user. After a restart or a power loss nothing
+runs until someone logs in at that Mac.** The guide says what your choices are:
+[docs/START_YOUR_OWN.md](../docs/START_YOUR_OWN.md), "Coming back after a restart".
+
+You run these commands yourself, from the clone's folder.
+
+1. Stop anything already running on the two ports, or the jobs cannot use them. This
+   shows what is there; stop each with `kill <PID>`:
+
+   ```bash
+   lsof -nP -iTCP:3434 -iTCP:8100 -sTCP:LISTEN
+   ```
+
+   If you started the tunnel by hand, stop that too (`pgrep -fl cloudflared` shows it), or
+   two of them will run.
+
+2. Fill in the templates. This puts your home folder, this clone's folder and the
+   place of `cloudflared` where the angle brackets are:
+
+   ```bash
+   mkdir -p ~/Library/LaunchAgents
+   mkdir -p -m 700 ~/Library/Logs/sovereign
+   for job in sovereign-sse sovereign-bridge; do
+     sed -e "s#<YOUR-HOME>#$HOME#g" -e "s#<YOUR-CLONE>#$PWD#g" \
+       "scripts/com.templetwo.$job.plist.template" > ~/Library/LaunchAgents/com.templetwo.$job.plist
+     plutil -lint ~/Library/LaunchAgents/com.templetwo.$job.plist
+   done
+   ```
+
+   And, only once your tunnel is set up:
+
+   ```bash
+   sed -e "s#<YOUR-HOME>#$HOME#g" -e "s#<YOUR-CLONE>#$PWD#g" \
+     -e "s#<CLOUDFLARED>#$(command -v cloudflared)#g" \
+     scripts/com.templetwo.cloudflared-tunnel.plist.template > ~/Library/LaunchAgents/com.templetwo.cloudflared-tunnel.plist
+   plutil -lint ~/Library/LaunchAgents/com.templetwo.cloudflared-tunnel.plist
+   ```
+
+   Each `plutil` line should end in `OK`.
+
+3. Load them, the Stack first:
+
+   ```bash
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.templetwo.sovereign-sse.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.templetwo.sovereign-bridge.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.templetwo.cloudflared-tunnel.plist   # only with a tunnel
+   ```
+
+4. Check, by asking the services and not only launchd:
+
+   ```bash
+   curl -s http://127.0.0.1:3434/health
+   curl -s http://127.0.0.1:8100/api/heartbeat
+   ```
+
+   If one does not answer, its reason is in `~/Library/Logs/sovereign/`.
+
+After a change to the settings file, restart both services:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.templetwo.sovereign-sse
+launchctl kickstart -k gui/$(id -u)/com.templetwo.sovereign-bridge
+```
+
+To take a job out again: `launchctl bootout gui/$(id -u)/com.templetwo.sovereign-sse`,
+then delete its file from `~/Library/LaunchAgents`. While a job is loaded, stopping its
+process by hand (or with `scripts/manage stop`) only makes launchd start it again.
+
 ## Management Scripts
 
 ### manage (Service Manager)
@@ -9,9 +97,9 @@ Utility scripts for working with sovereign-stack.
 
 ```bash
 ./scripts/manage status    # Show service status (default)
-./scripts/manage start      # Start all services
-./scripts/manage stop       # Stop all services
-./scripts/manage restart    # Restart all services
+./scripts/manage start      # Start the Stack, and the tunnel if one is set up
+./scripts/manage stop       # Stop both
+./scripts/manage restart    # Restart both
 ./scripts/manage health     # Run detailed health checks
 ./scripts/manage logs sse   # Tail SSE server logs
 ./scripts/manage logs tunnel # Tail tunnel logs
@@ -26,6 +114,17 @@ Utility scripts for working with sovereign-stack.
 ```
 
 Press Ctrl+C to stop monitoring. Runs in foreground.
+
+Neither `manage` nor `monitor` starts or watches the bridge (port 8100);
+`./start_always_on.sh` starts both services. The tunnel is the one named in your own
+`~/.cloudflared/config.yml`; with none there, they say it is not set.
+
+A stop or a restart signals one process at most: your own user's, and only this
+clone's Stack or the tunnel named in that config. If two match, or the one running
+cannot be confirmed as yours, it lists what it saw and stops nothing.
+
+`services.sh` and `owner_settings.sh` are shared parts that the other scripts load; they
+do nothing when run. `setup_tunnel.sh` was retired on 2026-12-22 and only says so.
 
 ### hq-cockpit.command (HQ Cockpit launcher, Phase 1)
 **One click brings up the console, HQ, and the browser.** Double-click it in Finder (or from the

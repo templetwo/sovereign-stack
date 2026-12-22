@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Launchd plist template for the named Cloudflare tunnel.
+
+  Only for a Stack that is reached from outside this Mac, and only after the
+  tunnel is set up (docs/START_YOUR_OWN.md, "Reach it from anywhere"). Loading it
+  puts your Stack on the internet.
+
+  It runs scripts/start_tunnel.sh, which reads your own ~/.cloudflared/config.yml
+  and starts the tunnel only when ports 3434 and 8100 are held by your own Stack
+  and bridge. Until then it says why in the log, and launchd tries again.
+
+  How to fill this in, load it, and take it out again: scripts/README.md, the
+  section "Startup files". Fill in every name in angle brackets first; the file
+  is not a valid plist until then. Install it for your own user only, in
+  ~/Library/LaunchAgents, never in /Library.
+
+  RunAtLoad starts it when you log in. KeepAlive starts it again if it stops.
+  It is a job of the logged-in user: after a restart nothing runs until
+  someone logs in at this Mac.
+
+  Umask 63 is 077 in octal: what it writes is for your user only.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.templetwo.cloudflared-tunnel</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string><YOUR-CLONE>/scripts/start_tunnel.sh</string>
+        <string><CLOUDFLARED></string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <!-- The folder must exist before the job is loaded. -->
+    <key>StandardOutPath</key>
+    <string><YOUR-HOME>/Library/Logs/sovereign/cloudflared-tunnel.out.log</string>
+    <key>StandardErrorPath</key>
+    <string><YOUR-HOME>/Library/Logs/sovereign/cloudflared-tunnel.err.log</string>
+</dict>
+</plist>

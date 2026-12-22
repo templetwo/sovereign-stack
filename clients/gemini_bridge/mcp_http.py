@@ -1083,8 +1083,11 @@ def _bearer_from_scope(scope: dict) -> str:
     return ""
 
 
-def resource_metadata_url() -> str:
-    """RFC 9728 path-insertion form, derived from the canonical resource."""
+def resource_metadata_url() -> str | None:
+    """RFC 9728 path-insertion form, derived from the canonical resource. None
+    when the door is not set up: the refusal then names no address."""
+    if oauth.CANONICAL_RESOURCE is None:
+        return None
     parts = urllib.parse.urlsplit(oauth.CANONICAL_RESOURCE)
     return f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{parts.path}"
 

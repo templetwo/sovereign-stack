@@ -70,6 +70,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sovereign_stack.provenance import default_sovereign_root
+from sovereign_stack.public_address import door_address, door_not_set_up
 from typing import Optional
 
 from bridge_core import register_token_validator
@@ -90,7 +91,19 @@ SUBSTRATE = "chatgpt-openai-bridge"
 
 # Issuer used in discovery metadata. The MCP server itself is at /openai/sse;
 # the OAuth AS is at the parent path.
-BRIDGE_ISSUER = "https://stack.templetwo.com/openai"
+# The owner's own address: OPENAI_BRIDGE_ISSUER, else PUBLIC_BASE_URL + "/openai",
+# else None: the door is not set up and publishes nothing (2026-12-22,
+# sovereign_stack.public_address). Read once, at import.
+BRIDGE_ISSUER = door_address("openai")
+
+
+def resource_metadata_url() -> Optional[str]:
+    """Where a refused caller is told to look for the sign-in details; None when
+    the door is not set up, and the refusal then names no address."""
+    if BRIDGE_ISSUER is None:
+        return None
+    return f"{BRIDGE_ISSUER}/.well-known/oauth-protected-resource"
+
 
 # ── Sign-in switch (the hardening of 2026-12-18, HQ) ──────────────────────────
 # Default CLOSED. Only the exact value "true" opens it; anything else, unset
@@ -574,6 +587,9 @@ async def handle_register(scope, receive, send) -> None:
     if not signin_open():
         await _refuse_closed(scope, send)
         return
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("openai"))
+        return
     if scope.get("method", "POST") != "POST":
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
@@ -680,6 +696,9 @@ async def handle_register(scope, receive, send) -> None:
 async def handle_authorize(scope, receive, send) -> None:
     if not signin_open():
         await _refuse_closed(scope, send)
+        return
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("openai"))
         return
     method = scope.get("method", "GET")
     if method == "GET":
@@ -883,6 +902,9 @@ async def _authorize_post(scope, receive, send) -> None:
 
 
 async def handle_token(scope, receive, send) -> None:
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("openai"))
+        return
     if scope.get("method", "POST") != "POST":
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
@@ -990,6 +1012,9 @@ async def handle_token(scope, receive, send) -> None:
 
 async def handle_authorization_server_metadata(scope, receive, send) -> None:
     """RFC 8414 — Authorization Server metadata."""
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("openai"))
+        return
     metadata = {
         "issuer": BRIDGE_ISSUER,
         "authorization_endpoint": f"{BRIDGE_ISSUER}/oauth/authorize",
@@ -1000,19 +1025,22 @@ async def handle_authorization_server_metadata(scope, receive, send) -> None:
         "token_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256", "plain"],
         "scopes_supported": ["ring1"],
-        "service_documentation": "https://stack.templetwo.com/openai/info",
+        "service_documentation": f"{BRIDGE_ISSUER}/info",
     }
     await _send_json(send, 200, metadata)
 
 
 async def handle_protected_resource_metadata(scope, receive, send) -> None:
     """RFC 9728 — Protected Resource metadata."""
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("openai"))
+        return
     metadata = {
         "resource": f"{BRIDGE_ISSUER}/sse",
         "authorization_servers": [BRIDGE_ISSUER],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["ring1"],
-        "resource_documentation": "https://stack.templetwo.com/openai/info",
+        "resource_documentation": f"{BRIDGE_ISSUER}/info",
     }
     await _send_json(send, 200, metadata)
 

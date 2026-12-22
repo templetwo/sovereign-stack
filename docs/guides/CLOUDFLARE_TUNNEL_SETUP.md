@@ -1,5 +1,10 @@
 # Sovereign Stack - Cloudflare Tunnel Setup Guide
 
+> **Use the newer steps instead:** [START_YOUR_OWN.md](../START_YOUR_OWN.md), step 9,
+> "Reach it from anywhere". The page below is older and is kept as it was. It sends
+> the tunnel to port 8080, where nothing listens (the Stack is on 3434 and the bridge
+> on 8100), it leaves out the bridge and the key, and it names another house's address.
+
 **Problem:** Sovereign-stack MCP server runs locally (stdio). When you close your laptop and switch to your phone, the connection drops.
 
 **Solution:** Cloudflare Tunnel + SSE transport = Always-on sovereign-stack access from any device, anywhere.

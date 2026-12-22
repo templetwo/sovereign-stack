@@ -38,7 +38,7 @@ What is DIFFERENT, each one a requirement, not styling:
   d. The Claude door's seat-memory extras (R6: remembered seat names on a
      family) are not carried: this door has no step-up tier to waive.
   e. Own storage under <sovereign root>/gemini_bridge/oauth/, own substrate
-     name (gemini-google), own issuer (https://stack.templetwo.com/gemini).
+     name (gemini-google), own issuer (the owner's address + /gemini).
 
 Endpoints (wired in sse_server.py):
   GET  /gemini/oauth/authorize                 phone-tap waiting page
@@ -71,10 +71,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
-from bridge_core import register_token_validator
+from bridge_core import approval_refusal, register_token_validator
 
 from sovereign_stack.owner import read_owner
 from sovereign_stack.provenance import default_sovereign_root
+from sovereign_stack.public_address import door_address, door_not_set_up
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ async def _bridge_call(method: str, path: str, json_body: dict | None = None) ->
     logs BRIDGE_TOKEN.
     """
     if not _BRIDGE_TOKEN:
-        logger.warning("OAuth: BRIDGE_TOKEN not set — cannot reach the phone-tap approval gate")
+        logger.warning("OAuth: %s", approval_refusal.STACK_KEY_MISSING)
         return None
     headers = {"Authorization": f"Bearer {_BRIDGE_TOKEN}"}
     try:
@@ -198,11 +199,25 @@ async def _bridge_call(method: str, path: str, json_body: dict | None = None) ->
                 method, f"{_DOOR_BASE_URL}{path}", json=json_body, headers=headers
             )
     except httpx.HTTPError as exc:
-        logger.warning("OAuth: approval-bridge call %s %s failed: %s", method, path, exc)
+        logger.warning(
+            "OAuth: approval-bridge call %s %s failed: %s (%s)",
+            method,
+            path,
+            exc,
+            approval_refusal.BRIDGE_NOT_ANSWERING,
+        )
         return None
     if resp.status_code // 100 != 2:
+        try:
+            refusal = resp.json()
+        except ValueError:
+            refusal = None
         logger.warning(
-            "OAuth: approval-bridge call %s %s returned HTTP %s", method, path, resp.status_code
+            "OAuth: approval-bridge call %s %s returned HTTP %s: %s",
+            method,
+            path,
+            resp.status_code,
+            approval_refusal.why_refused(resp.status_code, refusal),
         )
         return None
     try:
@@ -350,12 +365,17 @@ DOOR_LABEL = "Gemini door"
 
 # Issuer used in discovery metadata. The MCP endpoint is at /gemini/mcp; the
 # OAuth AS is at the parent path (Google appends the well-known to this path).
-BRIDGE_ISSUER = os.environ.get("GEMINI_BRIDGE_ISSUER", "https://stack.templetwo.com/gemini")
+# The owner's own address: GEMINI_BRIDGE_ISSUER, else PUBLIC_BASE_URL + "/gemini",
+# else None: the door is not set up and publishes nothing (2026-12-22,
+# sovereign_stack.public_address). Read once, at import.
+BRIDGE_ISSUER = door_address("gemini")
 
 # RFC 8707: the one audience this AS will bind tokens to. It is exactly the URL
 # the owner pastes into Gemini's box (Antigravity requires the protected
 # resource's `resource` to equal the server URL).
-CANONICAL_RESOURCE = f"{BRIDGE_ISSUER}/mcp"
+# None on a door that is not set up: then no resource is acceptable and no pass
+# is valid (resource_acceptable and load_valid_access say so before comparing).
+CANONICAL_RESOURCE = f"{BRIDGE_ISSUER}/mcp" if BRIDGE_ISSUER else None
 
 # ── Redirects: Google's, by PARSED host and path ─────────────────────────────
 # Google's documentation lists these as wildcards:
@@ -480,6 +500,8 @@ def resource_acceptable(presented: str) -> bool:
     the token is still audience-bound either way); when present it must
     identify this MCP endpoint and nothing else.
     """
+    if CANONICAL_RESOURCE is None:
+        return False
     return _normalize_resource(presented) == _normalize_resource(CANONICAL_RESOURCE)
 
 
@@ -985,7 +1007,7 @@ def load_valid_access(token: str) -> dict | None:
     family that has not been ended (the Gemini door tidy-up: the marker is checked at
     every use). Expired files are lazily deleted.
     """
-    if not token:
+    if not token or CANONICAL_RESOURCE is None:
         return None
     data = _load_record("access", token)
     if data is None:
@@ -1185,6 +1207,9 @@ async def handle_register(scope, receive, send) -> None:
     host and path, or the exact Antigravity callback); one bad URI refuses the
     whole registration.
     """
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     if scope.get("method", "POST") != "POST":
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
@@ -1415,6 +1440,9 @@ def _validate_authorize_params(
 
 
 async def handle_authorize(scope, receive, send) -> None:
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     method = scope.get("method", "GET")
     if method == "GET":
         await _authorize_get(scope, send)
@@ -1472,7 +1500,8 @@ async def _authorize_get(scope, send) -> None:
             send,
             503,
             "Authorization is unavailable: the phone-tap approval service could not be "
-            "reached. No connector can be authorized until it is.",
+            "reached. No connector can be authorized until it is. The owner of this Stack "
+            "can read the reason in its log.",
         )
         return
 
@@ -1816,6 +1845,9 @@ async def handle_gemini_oauth_authorize_status(scope, receive, send) -> None:
     the bridge returns that is NOT approved/denied/expired is normalized to
     'pending' here (FIX 1, belt-and-suspenders against a bridge-side
     `slow_down` or any other unexpected value aborting the wait)."""
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     if scope.get("method", "GET") != "GET":
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
@@ -1969,6 +2001,9 @@ async def handle_token(scope, receive, send) -> None:
 
 
 async def _handle_token(scope, receive, send, seen: dict) -> None:
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     if scope.get("method", "POST") != "POST":
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
@@ -2264,6 +2299,9 @@ async def handle_authorization_server_metadata(scope, receive, send) -> None:
     openid-configuration alias: MCP clients probe both shapes (the #4030
     retry loop was four discovery endpoints 404ing 32 rounds), so every
     discovery shape answers 200 with the same truth."""
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     metadata = {
         "issuer": BRIDGE_ISSUER,
         "authorization_endpoint": f"{BRIDGE_ISSUER}/oauth/authorize",
@@ -2282,6 +2320,9 @@ async def handle_authorization_server_metadata(scope, receive, send) -> None:
 
 async def handle_protected_resource_metadata(scope, receive, send) -> None:
     """RFC 9728 — Protected Resource metadata."""
+    if BRIDGE_ISSUER is None:
+        await _send_json(send, 503, door_not_set_up("gemini"))
+        return
     metadata = {
         "resource": CANONICAL_RESOURCE,
         "authorization_servers": [BRIDGE_ISSUER],

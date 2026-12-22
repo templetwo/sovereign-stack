@@ -25,7 +25,8 @@ as BRIDGE_TOKEN):
   NTFY_TOPIC             the high-entropy topic Anthony subscribes to.
                          Gate still works without it (HQ admin path);
                          notification delivery is best-effort, consent is not.
-  PUBLIC_BASE_URL        default https://stack.templetwo.com
+  PUBLIC_BASE_URL        no default. Unset, the routes that send approval links
+                         refuse (503) and nothing is stored or sent.
 """
 
 from __future__ import annotations

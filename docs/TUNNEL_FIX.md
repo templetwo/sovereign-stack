@@ -1,5 +1,8 @@
 # Cloudflare Tunnel SSE Timeout Fix
 
+> **History.** This is a note from one house's own tunnel trouble, kept as it was. It is
+> not a setup guide. To set up a tunnel: [START_YOUR_OWN.md](START_YOUR_OWN.md), step 9.
+
 ## Problem
 
 The Cloudflare tunnel at `stack.templetwo.com` returns 503 errors because it times out long-lived SSE (Server-Sent Events) connections.
