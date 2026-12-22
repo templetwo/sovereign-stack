@@ -7,10 +7,14 @@ its own repository before; its history came with it). Licence: see
 A stateless REST layer over the [Sovereign Stack](https://github.com/templetwo/sovereign-stack) MCP server. It lets any HTTP-capable seat — a phone, a web chat, a shell script, another substrate — reach the same chronicle, self-model, open threads, handoffs, and toolkit the native MCP connector exposes, without speaking MCP.
 
 Runs on `127.0.0.1:8100` under launchd. Publishing `/api/*` beyond localhost is
-optional and yours to arrange — a Cloudflare Tunnel, or any authenticating reverse
-proxy in front of the local port. Nothing in this repo requires a particular public
-host; the maintainer's own instance happens to be published at
-`https://stack.templetwo.com`.
+optional and yours to arrange. The supported way is a named Cloudflare tunnel, which
+needs the `cloudflared` program, a free Cloudflare account and a domain name on
+Cloudflare, with the ntfy app for phone approval; the steps are in
+[START_YOUR_OWN.md](../docs/START_YOUR_OWN.md#9-reach-it-from-anywhere). A bridge used
+only on its own Mac needs none of that. The code tells a caller from outside by the
+`cf-connecting-ip` header that Cloudflare adds: behind a proxy that does not add it,
+such a caller counts as local, and the limits on outside callers do not apply (the key
+is still asked for). Nothing in this repo requires a particular public host.
 
 ## Quick start
 
@@ -378,6 +382,12 @@ reachable origin. It is the origin the arrival gate signs into the approve/deny
 links it pushes to a phone. It has no default (since 2026-12-01; before then it
 defaulted to the maintainer's instance): left unset, the arrival request and the
 connector's approval request are refused with a plain reason and nothing is pushed.
+The Stack process needs it too, in its own environment: its sign-in doors build their
+addresses on it.
+
+To change `BRIDGE_TOKEN`, replace its one line in the file and restart both the bridge
+and the Stack; the guide's step 11 has the commands, and says which passes outlive the
+change.
 
 Tests: `python3 -m pytest tests/ watchman/tests/`. (`tests.py` at the repo root is
 a separate live-integration script — it talks to a *running* bridge and writes

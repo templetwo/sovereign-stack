@@ -10,8 +10,8 @@ import pytest
 
 from sovereign_stack import sse_server
 
-RESOURCE = "https://stack.templetwo.com/gemini/mcp"
-ISSUER = "https://stack.templetwo.com/gemini"
+RESOURCE = "https://stack.example/gemini/mcp"
+ISSUER = "https://stack.example/gemini"
 
 
 def _call(method: str, path: str, body: bytes = b"", headers=None):

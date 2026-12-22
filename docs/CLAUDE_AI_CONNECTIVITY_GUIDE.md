@@ -460,7 +460,7 @@ All data stored in `~/.sovereign/`:
 
 When working:
 ```bash
-SOVEREIGN_STACK_URL=https://stack.templetwo.com ./clients/claude-ai-bridge.sh
+SOVEREIGN_STACK_URL=https://stack.example ./clients/claude-ai-bridge.sh
 ```
 
 ---

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reaching your own Stack, for a new owner (2026-12-22)
+
+A new owner could not connect a cloud AI to their own Stack from the public download, and nothing came back after a restart. This changes that path. Nobody has yet followed it from end to end with a real tunnel, a real domain and a real cloud AI, and the guide says so.
+
+**If your Stack is already public, do this before you update:** make sure the environment the Stack process (`sovereign-sse`) is started with holds `PUBLIC_BASE_URL` (your public address, scheme and name, no path), or each door's own setting: `CLAUDE_BRIDGE_ISSUER`, `GEMINI_BRIDGE_ISSUER`, `OPENAI_BRIDGE_ISSUER`, `GROK_BRIDGE_ISSUER`. The bridge having it is not enough: the Stack does not read the settings file by itself. Without it, sign-in and discovery at the four doors answer 503, and passes already given to Claude and Gemini are refused until the address is set and the Stack is restarted. Nothing is deleted.
+
+- **Changed: every sign-in door uses its owner's address.** The door's own setting, else `PUBLIC_BASE_URL` plus the door's path, else the door says plainly that it is not set up and names both settings. No address is built into the code any more. `OPENAI_BRIDGE_ISSUER` and `GROK_BRIDGE_ISSUER` are new.
+- **Changed: when phone approval cannot start, the Stack's log names the cause,** such as the missing setting.
+- **Changed: the health tools test the owner's own public address,** and say `not_set` when there is none. Programs that run the health check need `PUBLIC_BASE_URL` in their own environment for that row. `recall_arc.py` run by hand needs `STACK_URL`.
+- **Changed: `start_always_on.sh`** starts the Stack and the bridge with the owner's settings, offers a named tunnel only, never prints a value, looks at who holds the two ports before it uses the key, and ends by saying what it could not check.
+- **Added: startup files** for the Stack, the bridge and the tunnel (`scripts/*.plist.template`), under the job names the health tools look for. They are jobs of the logged-in user: after a restart nothing runs until someone logs in.
+- **Fixed: `scripts/manage` and `scripts/monitor`** no longer end when a service they look for is down, use the owner's own address and tunnel, give the Stack its key, and signal only a process that is surely the owner's. `scripts/manage start` now needs the settings file, and starts the tunnel only when the bridge is up too.
+- **Removed: `scripts/setup_tunnel.sh`** is retired. It pointed the tunnel at a port nothing listens on. It now only says where to go.
+- **Documentation:** Cloudflare, with a domain, and the ntfy app are named as what remote reach needs; the guide has new steps for reaching the Stack from anywhere, for restarts, and for the key; two lines that said everything returns by itself after a power loss are corrected; another house's addresses are out of the pages a new owner follows.
+
+### A hardening of the doors (2026-12-18)
+
 A hardening of the doors that face outside the owner's machine, done on 2026-12-18 after a review of those doors. `SECURITY.md` has a section on it: what it closes, the settings an owner now has, and what it does not close. No version number changes here.
 
 ### Security

@@ -7,6 +7,7 @@ flat similarity-ranked list.
 
 Usage:
     export STACK_TOKEN=<bearer token>
+    export STACK_URL=http://127.0.0.1:8100/api/call   # your own bridge; no default
     python3 recall_arc.py "compass drift entropy"
 """
 
@@ -28,13 +29,20 @@ except ImportError:  # pragma: no cover - standalone copy without the package
 
 
 TOKEN = os.environ.get("STACK_TOKEN", "")
-BASE_URL = os.environ.get("STACK_URL", "https://stack.templetwo.com/api/call")
+# The owner's own bridge. No default (2026-12-22): a token is sent to this
+# address, so it goes nowhere the owner has not named.
+BASE_URL = os.environ.get("STACK_URL", "").strip()
 
 
 def stack_call(tool, args, timeout=30, retries=2):
     """Call a stack MCP tool via REST bridge. Returns parsed result or None."""
     if not TOKEN:
         raise RuntimeError("STACK_TOKEN env var not set")
+    if not BASE_URL:
+        raise RuntimeError(
+            "STACK_URL env var not set: it is the address of your own bridge's call "
+            "route, for example http://127.0.0.1:8100/api/call. Nothing was sent."
+        )
     payload = json.dumps({"tool": tool, "arguments": args})
     for _ in range(retries + 1):
         try:

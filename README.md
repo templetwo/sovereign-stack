@@ -36,6 +36,10 @@ See [NOTICE](NOTICE).
 - Python 3.12 (3.10 or later for the Stack; the bridge needs 3.11 or later).
 - [Claude Code](https://claude.com/claude-code).
 - git.
+- Only if you want to reach your Stack from outside its own Mac, from your phone
+  or a cloud AI: the `cloudflared` program, a free Cloudflare account, and a
+  domain name of your own added to it; and the ntfy app on your phone, for
+  approving. A Stack used only on its own Mac needs none of these.
 
 ## How to start
 
@@ -82,12 +86,19 @@ the next one.
   `127.0.0.1` on fixed ports (the Stack 3434, the bridge 8100, the dashboard
   3435). The launchd job names in `scripts/` are this project's own
   (`com.templetwo.*`). Other machines and other layouts are later work.
+- The services run as the logged-in user. After a restart or a power loss
+  nothing runs until someone logs in at that Mac, even with the startup files in
+  `scripts/`. The guide's step 10 says what the choices are.
 - The repository grew in one person's house. Much of the code's comments, and
   some door text, still speak of that house's history and its "HQ" seat. The
   owner's name at the doors now comes from your own settings (`owner.json`);
   other places that mention him are listed for a later pass.
 - Reaching your Stack from a phone or the web needs a tunnel you set up
-  yourself. Nothing here publishes it for you. (One outbound call the bridge
+  yourself: the `cloudflared` program, a free Cloudflare account and a domain
+  name on Cloudflare. The guide's step 9,
+  [Reach it from anywhere](docs/START_YOUR_OWN.md#9-reach-it-from-anywhere), goes
+  through it, and says that nobody has yet followed it from end to end on a new
+  Mac. Nothing here publishes your Stack for you. (One outbound call the bridge
   does make by itself: when started normally it asks public time servers how
   far the clock has drifted, read-only.)
 

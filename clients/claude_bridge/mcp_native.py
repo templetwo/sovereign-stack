@@ -295,11 +295,14 @@ async def handle_claude_mcp(scope, receive, send) -> None:
         # RFC 9728 path-insertion form — /.well-known/oauth-protected-resource
         # inserted between the host and the resource path. Derived from the
         # canonical resource URL itself so it stays correct under any
-        # CLAUDE_BRIDGE_ISSUER override.
-        parts = urllib.parse.urlsplit(oauth.CANONICAL_RESOURCE)
-        metadata_url = (
-            f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{parts.path}"
-        )
+        # CLAUDE_BRIDGE_ISSUER override. A door that is not set up has no
+        # canonical resource, and its refusal then names no address.
+        metadata_url = None
+        if oauth.CANONICAL_RESOURCE is not None:
+            parts = urllib.parse.urlsplit(oauth.CANONICAL_RESOURCE)
+            metadata_url = (
+                f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{parts.path}"
+            )
         await send_401(
             send,
             "Valid audience-bound Bearer token required for /claude/mcp",

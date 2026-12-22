@@ -138,7 +138,7 @@ Includes:
 {
   "mcpServers": {
     "sovereign-stack": {
-      "url": "https://sovereign-stack.templetwo.com/sse",
+      "url": "https://stack.example/sse",
       "transport": "sse"
     }
   }
@@ -364,11 +364,9 @@ black src/ tests/
 ### Always-On Access (15 minutes)
 
 - [ ] All local requirements above
-- [ ] `brew install cloudflared jq`
-- [ ] Create Cloudflare Tunnel (dashboard or CLI)
-- [ ] Run: `./scripts/setup_tunnel.sh --token YOUR_TOKEN`
-- [ ] Configure DNS: `cloudflared tunnel route dns ...`
-- [ ] Test: `curl https://your-domain.com/health`
+- [ ] `brew install cloudflared`
+- [ ] A free Cloudflare account, with a domain of your own added to it
+- [ ] Follow "Reach it from anywhere" in [START_YOUR_OWN.md](../START_YOUR_OWN.md)
 - [ ] Done!
 
 ---

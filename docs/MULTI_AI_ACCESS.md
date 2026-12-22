@@ -1,13 +1,15 @@
 # Sovereign Stack Access — For Any AI System
 
-You have access to the Sovereign Stack, a persistent memory and governance system at `https://stack.templetwo.com/api/`. All calls require Bearer token authentication.
+You have access to the Sovereign Stack, a persistent memory and governance system at `https://stack.example/api/`. All calls require Bearer token authentication.
+
+> `https://stack.example` stands for your own Stack's address. Put yours in its place, and never send your key to an address that is not yours. An AI that is not your own tool should get a pass with an end date, not the key: [START_YOUR_OWN.md](START_YOUR_OWN.md), step 11.
 
 ## How to Call
 
 Every tool call is a POST to `/api/call`:
 
 ```
-POST https://stack.templetwo.com/api/call
+POST https://stack.example/api/call
 Headers:
   Authorization: Bearer <TOKEN>
   Content-Type: application/json
@@ -86,7 +88,7 @@ Returns: contradictions, stale threads, aging hypotheses.
 
 Call multiple tools at once:
 ```
-POST https://stack.templetwo.com/api/batch
+POST https://stack.example/api/batch
 Body:
 {"calls": [
   {"tool": "session_handoff", "arguments": {"action": "read"}},
@@ -97,7 +99,7 @@ Body:
 
 ## Health Check (no auth needed)
 ```
-GET https://stack.templetwo.com/api/heartbeat
+GET https://stack.example/api/heartbeat
 ```
 
 ## Protocol

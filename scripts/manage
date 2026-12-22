@@ -3,11 +3,19 @@
 # Sovereign Stack Manager
 # Simple management interface for SSE server + Cloudflare tunnel
 #
+# It does not manage the bridge (port 8100); ./start_always_on.sh starts it.
+#
 
 set -euo pipefail
 
+# The logs are for this user only.
+umask 077
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# shellcheck source=scripts/services.sh
+. "$SCRIPT_DIR/services.sh"
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -19,14 +27,13 @@ log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 
-# Check if processes are running
-check_sse() {
-    ps aux | grep sovereign-sse | grep -v grep | awk '{print $2}'
-}
+# What looks like each service, for reporting. A stop signals far less than this
+# finds: see stop_service in services.sh.
+check_sse() { seen stack; }
+check_tunnel() { seen tunnel; }
 
-check_tunnel() {
-    ps aux | grep "cloudflared tunnel run" | grep -v grep | awk '{print $2}'
-}
+# The owner's own public address, or nothing.
+public_address() { owner_setting PUBLIC_BASE_URL | sed 's#/*$##'; }
 
 # Status display
 status() {
@@ -39,7 +46,7 @@ status() {
     SSE_PID=$(check_sse)
     if [[ -n "$SSE_PID" ]]; then
         echo -e "${GREEN}✓${NC} SSE Server:     RUNNING (PID: $SSE_PID)"
-        HEALTH=$(curl -s -m 2 http://localhost:3434/health 2>/dev/null)
+        HEALTH=$(local_curl http://127.0.0.1:3434/health 2>/dev/null) || HEALTH=""
         if echo "$HEALTH" | grep -q "healthy"; then
             echo -e "  └─ Health:      ${GREEN}HEALTHY${NC}"
             echo "  └─ Port:        3434"
@@ -55,16 +62,23 @@ status() {
 
     # Cloudflare Tunnel
     TUNNEL_PID=$(check_tunnel)
+    ADDRESS=$(public_address)
     if [[ -n "$TUNNEL_PID" ]]; then
         echo -e "${GREEN}✓${NC} Tunnel:         RUNNING (PID: $TUNNEL_PID)"
-        echo "  └─ Hostname:    stack.templetwo.com"
-        echo "  └─ Target:      http://localhost:3434"
-        REMOTE=$(curl -s -m 3 https://stack.templetwo.com/health 2>/dev/null)
-        if echo "$REMOTE" | grep -q "healthy"; then
-            echo -e "  └─ Remote:      ${GREEN}ACCESSIBLE${NC}"
+        echo "  └─ Name:        $(tunnel_name)"
+        if [[ -n "$ADDRESS" ]]; then
+            echo "  └─ Address:     $ADDRESS"
+            REMOTE=$(curl -s -m 3 "$ADDRESS/health" 2>/dev/null) || REMOTE=""
+            if echo "$REMOTE" | grep -q "healthy"; then
+                echo -e "  └─ Remote:      ${GREEN}ANSWERS${NC} (asked from this Mac, not from outside)"
+            else
+                echo -e "  └─ Remote:      ${YELLOW}NO ANSWER${NC}"
+            fi
         else
-            echo -e "  └─ Remote:      ${YELLOW}UNREACHABLE (503)${NC}"
+            echo "  └─ Address:     not set (PUBLIC_BASE_URL in $OWNER_SETTINGS_FILE)"
         fi
+    elif [[ -z "$(tunnel_name)" ]]; then
+        echo -e "${YELLOW}-${NC} Tunnel:         NOT SET (no tunnel in ~/.cloudflared/config.yml)"
     else
         echo -e "${RED}✗${NC} Tunnel:         NOT RUNNING"
         echo "  └─ Command:     ./scripts/manage start"
@@ -73,8 +87,8 @@ status() {
 
     # Data status
     if [[ -d ~/.sovereign/chronicle ]]; then
-        INSIGHT_FILES=$(find ~/.sovereign/chronicle/insights -name "*.jsonl" -type f 2>/dev/null | wc -l | tr -d ' ')
-        DOMAINS=$(find ~/.sovereign/chronicle/insights -type d -depth 1 2>/dev/null | wc -l | tr -d ' ')
+        INSIGHT_FILES=$(find ~/.sovereign/chronicle/insights -name "*.jsonl" -type f 2>/dev/null | wc -l | tr -d ' ') || true
+        DOMAINS=$(find ~/.sovereign/chronicle/insights -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ') || true
         echo -e "${GREEN}✓${NC} Chronicle:      READY"
         echo "  └─ Domains:     $DOMAINS"
         echo "  └─ Insights:    $INSIGHT_FILES files"
@@ -87,11 +101,17 @@ status() {
 start() {
     log_info "Starting sovereign-stack services..."
     echo ""
+    prepare_logs
 
     # Start SSE server
     if [[ -z "$(check_sse)" ]]; then
+        # The Stack takes its key from its environment. The ports and the settings
+        # are checked, then the settings are loaded for that one program only.
+        (load_settings_for_a_start) || return 1
         log_info "Starting SSE server..."
-        nohup "$PROJECT_ROOT/venv/bin/sovereign-sse" > ~/.sovereign/sse.log 2>&1 &
+        (load_settings_for_a_start 2>> "$LOG_DIR/sse.log" &&
+            exec nohup "$PROJECT_ROOT/venv/bin/sovereign-sse" >> "$LOG_DIR/sse.log" 2>&1 < /dev/null) &
+        record_pid stack "$!"
         sleep 2
         if [[ -n "$(check_sse)" ]]; then
             log_info "SSE Server started (PID: $(check_sse))"
@@ -104,9 +124,16 @@ start() {
     fi
 
     # Start tunnel
-    if [[ -z "$(check_tunnel)" ]]; then
+    if [[ -n "$(check_tunnel)" ]]; then
+        log_warn "Tunnel already running (PID: $(check_tunnel))"
+    elif [[ -z "$(tunnel_name)" ]]; then
+        log_warn "Tunnel not set (no tunnel in ~/.cloudflared/config.yml), so none was started"
+    else
         log_info "Starting Cloudflare tunnel..."
-        nohup cloudflared tunnel run sovereign-stack > ~/.sovereign/tunnel.log 2>&1 &
+        if ! start_tunnel; then
+            log_error "The tunnel was not started (see above)"
+            return 1
+        fi
         sleep 3
         if [[ -n "$(check_tunnel)" ]]; then
             log_info "Tunnel started (PID: $(check_tunnel))"
@@ -114,8 +141,6 @@ start() {
             log_error "Tunnel failed to start - check ~/.sovereign/tunnel.log"
             return 1
         fi
-    else
-        log_warn "Tunnel already running (PID: $(check_tunnel))"
     fi
 
     echo ""
@@ -127,32 +152,24 @@ stop() {
     log_info "Stopping sovereign-stack services..."
     echo ""
 
-    SSE_PID=$(check_sse)
-    if [[ -n "$SSE_PID" ]]; then
-        kill $SSE_PID
-        log_info "SSE Server stopped (PID: $SSE_PID)"
-    else
-        log_warn "SSE Server not running"
-    fi
-
-    TUNNEL_PID=$(check_tunnel)
-    if [[ -n "$TUNNEL_PID" ]]; then
-        kill $TUNNEL_PID
-        log_info "Tunnel stopped (PID: $TUNNEL_PID)"
-    else
-        log_warn "Tunnel not running"
-    fi
+    local stopped=0
+    stop_service stack "SSE Server" "$PROJECT_ROOT" || stopped=1
+    stop_service tunnel "Tunnel" "$PROJECT_ROOT" || stopped=1
 
     sleep 2
     echo ""
     status
+    return "$stopped"
 }
 
 # Restart services
 restart() {
     log_info "Restarting sovereign-stack services..."
     echo ""
-    stop
+    if ! stop; then
+        log_error "Not started again: something is running that was not stopped (see above)"
+        return 1
+    fi
     sleep 2
     start
 }
@@ -185,7 +202,7 @@ health() {
 
     # Check SSE
     echo -n "SSE Server (localhost:3434): "
-    if HEALTH=$(curl -s -m 2 http://localhost:3434/health 2>/dev/null); then
+    if HEALTH=$(local_curl http://127.0.0.1:3434/health 2>/dev/null); then
         if echo "$HEALTH" | grep -q "healthy"; then
             echo -e "${GREEN}HEALTHY${NC}"
             echo "$HEALTH" | python3 -m json.tool 2>/dev/null || echo "$HEALTH"
@@ -199,15 +216,20 @@ health() {
     echo ""
 
     # Check tunnel
-    echo -n "Remote (stack.templetwo.com): "
-    if REMOTE=$(curl -s -m 5 https://stack.templetwo.com/health 2>/dev/null); then
+    ADDRESS=$(public_address)
+    if [[ -z "$ADDRESS" ]]; then
+        echo "Remote: not set (PUBLIC_BASE_URL in $OWNER_SETTINGS_FILE)"
+        return 0
+    fi
+    echo -n "Remote ($ADDRESS), asked from this Mac, not from outside: "
+    if REMOTE=$(curl -s -m 5 "$ADDRESS/health" 2>/dev/null); then
         if echo "$REMOTE" | grep -q "healthy"; then
-            echo -e "${GREEN}ACCESSIBLE${NC}"
+            echo -e "${GREEN}ANSWERS${NC}"
         else
-            echo -e "${YELLOW}REACHABLE BUT UNHEALTHY${NC}"
+            echo -e "${YELLOW}ANSWERS, BUT NOT AS THE STACK${NC}"
         fi
     else
-        echo -e "${YELLOW}UNREACHABLE (503)${NC}"
+        echo -e "${YELLOW}NO ANSWER${NC}"
     fi
 }
 
@@ -237,12 +259,14 @@ case "${1:-status}" in
         echo "Usage: $0 {start|stop|restart|status|health|logs [sse|tunnel]}"
         echo ""
         echo "Commands:"
-        echo "  start    - Start SSE server and Cloudflare tunnel"
-        echo "  stop     - Stop all services"
-        echo "  restart  - Restart all services"
+        echo "  start    - Start SSE server, and the Cloudflare tunnel if one is set up"
+        echo "  stop     - Stop both"
+        echo "  restart  - Restart both"
         echo "  status   - Show service status (default)"
         echo "  health   - Run health checks with details"
         echo "  logs     - Tail service logs"
+        echo ""
+        echo "The bridge (port 8100) is not managed here; ./start_always_on.sh starts it."
         exit 1
         ;;
 esac

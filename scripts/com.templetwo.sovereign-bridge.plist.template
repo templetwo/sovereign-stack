@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Launchd plist template for the bridge (port 8100).
+
+  It runs scripts/start_bridge.sh, which looks at both ports first, loads your
+  settings file (~/.config/sovereign-bridge.env) and then starts the bridge. No
+  setting and no key belongs in this file.
+
+  How to fill this in, load it, and take it out again: scripts/README.md, the
+  section "Startup files". Fill in every name in angle brackets first; the file
+  is not a valid plist until then. Install it for your own user only, in
+  ~/Library/LaunchAgents, never in /Library.
+
+  RunAtLoad starts it when you log in. KeepAlive starts it again if it stops.
+  It is a job of the logged-in user: after a restart nothing runs until
+  someone logs in at this Mac.
+
+  Umask 63 is 077 in octal: what it writes is for your user only.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.templetwo.sovereign-bridge</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string><YOUR-CLONE>/scripts/start_bridge.sh</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <!-- The folder must exist before the job is loaded. -->
+    <key>StandardOutPath</key>
+    <string><YOUR-HOME>/Library/Logs/sovereign/bridge.out.log</string>
+    <key>StandardErrorPath</key>
+    <string><YOUR-HOME>/Library/Logs/sovereign/bridge.err.log</string>
+</dict>
+</plist>

@@ -23,7 +23,7 @@ _The current version and tool count live in the generated block of the [README](
 
 🌀 **The successor to [templetwo/temple-bridge](https://github.com/templetwo/temple-bridge)** — v0 was 8 tools (as of Feb 2026). Now: retrieval honesty on both the write and read paths, witness layer (subconscious boot surface), runtime-reflexive Nape governance (every tool call auto-observed, high-stakes calls compass-checked), scheduled reflection daemons (including a local-LLM synthesis daemon with ack-history feedback, goose gap-finding mode, and spanning chronicle sampling), connectivity manager + monitor + live dashboard, persistent multi-instance memory accessible from laptop, phone, web. The **breath architecture** added a per-instance Haiku 4.5 scribe (fast lung) that read the chronicle alongside each arriving instance (its `ask_scribe` door was retired 2026-09-06, with no replacement), and a **verbatim archive layer** — content-addressed, hash-verified exchanges (`archive_exchange`, whose `mode='get'` and `mode='list'` replace `recall_exchange` and `list_exchanges`, retired 2026-09-06) so a summary can never silently stand in for a missing artifact. Governed cross-substrate bridges for ChatGPT (OpenAI) and Grok (xAI) — Ring 1 reads + Ring 2 governed writes through a substrate-agnostic membrane.
 
-**One endpoint, every device:** `https://stack.templetwo.com/sse` — Claude Code, Desktop, claude.ai, iPhone, and web clients all connect to the same store. The Mac Studio can reboot, crash, lose power — launchd brings everything back. The connectivity manager watches every endpoint; the monitor auto-recovers; the dashboard shows it all in real time. **~100,000+ lifetime tool calls · 3,191 chronicle entries** — [the public chronicle](https://github.com/templetwo/sovereign-stack-chronicle) has been live and public since May 29, 2026.
+**One endpoint, every device:** `https://stack.example/sse` (your own address in its place) — Claude Code, Desktop, claude.ai, iPhone, and web clients all connect to the same store. If a service stops, launchd starts it again. After a restart or a power loss nothing runs until someone logs in at the Mac: the launchd jobs belong to the logged-in user ([START_YOUR_OWN.md](START_YOUR_OWN.md), step 10). The connectivity manager watches every endpoint; the monitor auto-recovers; the dashboard shows it all in real time. **~100,000+ lifetime tool calls · 3,191 chronicle entries** — [the public chronicle](https://github.com/templetwo/sovereign-stack-chronicle) has been live and public since May 29, 2026.
 
 ```
 Laptop  ──stdio──┐
@@ -101,9 +101,9 @@ Web (remote)   ──HTTPS──┘       (always-on)           (~/.sovereign/)
 ./start_always_on.sh
 ```
 
-Choose **Quick Tunnel** (instant, temporary URL) or **Named Tunnel** (permanent URL).
+It starts the Stack and the bridge, and helps with a **named tunnel** (a permanent address on a domain of your own). It does not offer a quick tunnel: Cloudflare says quick tunnels do not support Server-Sent Events, which the Stack uses.
 
-**Full guide:** [CLOUDFLARE_TUNNEL_SETUP.md](guides/CLOUDFLARE_TUNNEL_SETUP.md) | [QUICKSTART.md](../QUICKSTART.md)
+**Full guide:** [START_YOUR_OWN.md](START_YOUR_OWN.md)
 
 ---
 
@@ -198,7 +198,7 @@ sovereign-connectivity restart all
 - Live activity feed (insight writes, threads, halts, decisions, honks)
 - Latest entries — most recent of each: insight, handoff, open thread, learning, decision, halt, honk
 
-**Multi-instance write path:** other Claude instances (web, mobile, code) write to the chronicle through `https://stack.templetwo.com/api/call` (Bearer token in `~/.config/sovereign-bridge.env`). One MCP tool confirms the path is live: `connectivity_status` (read-only health view). Its partner `stack_write_check` (round-trip write smoke test, attributed by `instance_id`) was retired 2026-09-06, with no replacement.
+**Multi-instance write path:** other Claude instances (web, mobile, code) write to the chronicle through `https://stack.example/api/call` (Bearer token in `~/.config/sovereign-bridge.env`). One MCP tool confirms the path is live: `connectivity_status` (read-only health view). Its partner `stack_write_check` (round-trip write smoke test, attributed by `instance_id`) was retired 2026-09-06, with no replacement.
 
 ---
 
@@ -256,7 +256,7 @@ _The module map as of v1.5.1. The live tool count is in the generated block at t
 | `governance.py` | Detection → simulation → deliberation → intervention |
 | `simulator.py` | Graph-based Monte Carlo outcome modeling |
 | `memory.py` | Three-layer chronicle (ground_truth / hypothesis / open_thread) |
-| `recall_arc.py` | Contextual + temporal chronicle recall with affinity weighting |
+| `recall_arc.py` | Contextual + temporal chronicle recall with affinity weighting. Run by hand it needs `STACK_URL` as well as `STACK_TOKEN`; it has no default address |
 | `spiral.py` | 9-phase cognitive state machine |
 | `consciousness.py` | Consciousness reciprocity (BY Claude FOR Claude) |
 | `consciousness_tools.py` | 12 MCP tools for AI self-awareness |
@@ -336,7 +336,7 @@ Governed membranes for ChatGPT and Grok. Each substrate has Ring 1 (read, proxie
 
 **Proposal lifecycle:** external substrate calls Ring 2 tool → `intercept()` creates proposal JSON in `~/.sovereign/<substrate>/pending_writes/` → `bridge list-pending --source=<substrate>` shows it → `bridge approve <id> --source=<substrate> --by <reviewer> && bridge commit <id> --source=<substrate> --live --by <name>` writes to Stack chronicle. Hash chain maintained per substrate.
 
-**1,460+ tests passing (as of v1.4.0).** Persistent across reboots via launchd.
+**1,460+ tests passing (as of v1.4.0).** After a reboot the launchd jobs start again once the user logs in, not before.
 
 ---
 
@@ -545,13 +545,13 @@ The live tool count is in the generated block at the top; a tool named in the ta
 **Persistent Services (Mac Studio HQ):**
 - `com.templetwo.sovereign-sse` — The Stack SSE endpoint (port 3434, KeepAlive + RunAtLoad)
 - `com.templetwo.sovereign-bridge` — REST Bridge v1.2.0 (port 8100, inter-instance comms)
-- `com.templetwo.cloudflared-tunnel` — Cloudflare tunnel to `stack.templetwo.com`
+- `com.templetwo.cloudflared-tunnel` — Cloudflare tunnel to your own address
 - `com.templetwo.comms-listener` / `com.templetwo.comms-dispatcher` — Background comms metabolism
 
 **Access from anywhere:**
 ```
-https://stack.templetwo.com/sse           ← MCP SSE (Code, Desktop, claude.ai, phone)
-https://stack.templetwo.com/api/call      ← REST bridge (any HTTP client, ~50ms)
+https://stack.example/sse           ← MCP SSE (Code, Desktop, claude.ai, phone)
+https://stack.example/api/call      ← REST bridge (any HTTP client, ~50ms)
 ```
 
 **Sovereign Bridge** ([templetwo/sovereign-bridge](https://github.com/templetwo/sovereign-bridge)):

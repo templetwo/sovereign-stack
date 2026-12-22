@@ -264,6 +264,9 @@ _GATE_ENV_KEYS = (
     "NTFY_TOPIC",
     "NTFY_SERVER",
     "PUBLIC_BASE_URL",
+    # Read by approval_gate.door_label, so the owner's phone names the Gemini
+    # door when its address is set here and not derived from PUBLIC_BASE_URL.
+    "GEMINI_BRIDGE_ISSUER",
 )
 if TOKEN_FILE.exists():
     for line in TOKEN_FILE.read_text().splitlines():

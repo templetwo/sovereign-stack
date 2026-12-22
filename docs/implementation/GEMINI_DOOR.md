@@ -45,10 +45,12 @@ fails, only this door is turned off, the log says `Gemini door not loaded: ...`,
 Every discovery form answers 200, because Google's client uses the first answer it gets, even an error. Any other
 path under `/gemini/` (for example `/gemini/sse`) answers 404: there is no SSE transport at this door.
 
-The public addresses come from one setting, `GEMINI_BRIDGE_ISSUER`. The issuer is that value; the MCP endpoint
-(and the only audience a pass can carry) is the issuer followed by `/mcp`; the OAuth routes are the issuer
-followed by `/oauth/...`. Set it to your own public address. The default in the code is the address of the
-deployment this door was built for.
+The door's public address, its issuer, is `GEMINI_BRIDGE_ISSUER` if that is set, and otherwise `PUBLIC_BASE_URL`
+(without a trailing slash) followed by `/gemini`. The MCP endpoint, which is also the only audience a pass can carry,
+is the issuer followed by `/mcp`; the OAuth routes are the issuer followed by `/oauth/...`. With neither setting the
+door is not set up: discovery, sign-in and `/gemini/info` answer 503 and name both settings. There is no built-in
+address (since 2026-12-22). Set your own public address: the steps are in [START_YOUR_OWN.md](../START_YOUR_OWN.md),
+step 9.
 
 To reach the door from outside, your tunnel or proxy must send `/gemini/...` and the root `/.well-known/...gemini`
 forms above to the SSE process, not to the bridge.
@@ -379,7 +381,8 @@ approvals, ended markers, `oauth_clients.json`) are written 0600. The queue and 
 
 | Setting | Default | Read | Used for |
 |---|---|---|---|
-| `GEMINI_BRIDGE_ISSUER` | the deployment's address, in code | at import (door); per call (bridge) | issuer, MCP endpoint and audience. The bridge reads it too, to label the phone push; if only one process carries a non-default value, the push says "Claude connector". |
+| `PUBLIC_BASE_URL` | unset | at import (door); per call (bridge) | the address the issuer is built on when `GEMINI_BRIDGE_ISSUER` is not set |
+| `GEMINI_BRIDGE_ISSUER` | unset | at import (door); per call (bridge) | issuer, MCP endpoint and audience. The bridge reads it too, to label the phone push; if only one process carries a non-default value, the push says "Claude connector". |
 | `GEMINI_DOOR_PROTECTED_RECORDS` | unset (hold) | every read | the protected switch |
 | `BRIDGE_TOKEN` | unset | at import (sign-in); every read (reads); at commit (CLI shell) | the door's outbound calls to the bridge. Never accepted at the door. Unset: sign-in answers 503 and every read answers a Stack error. |
 | `GEMINI_DOOR_BASE_URL` | `http://127.0.0.1:8100` | at import | the bridge for the phone-tap approval calls |

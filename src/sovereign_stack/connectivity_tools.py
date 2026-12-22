@@ -108,6 +108,7 @@ def _format_pretty(agg: dict) -> str:
             connectivity.STATUS_DOWN: "✗",
             connectivity.STATUS_STALE: "·",
             connectivity.STATUS_UNKNOWN: "?",
+            connectivity.STATUS_NOT_SET: "-",
         }.get(ep["status"], "?")
         line = f"  {glyph} {ep['name']:<12} {ep['status'].upper():<10}"
         if ep.get("pid"):

@@ -375,7 +375,7 @@ def test_a5_the_tap_request_names_the_gemini_door_and_its_audience(gemini, monke
     _stub_tap(oauth, monkeypatch, record=seen)
     _v, challenge = _pkce()
     _authorize_get(oauth, "gemini-test-client", G_CALLBACK, challenge)
-    assert seen and seen[0]["audience"] == "https://stack.templetwo.com/gemini/mcp"
+    assert seen and seen[0]["audience"] == "https://stack.example/gemini/mcp"
     assert seen[0]["summary"].startswith("Approve Gemini door")
 
 
@@ -435,7 +435,7 @@ def test_a6_refresh_returns_the_same_refresh_token_and_extends_it(gemini, monkey
 
 def test_a6_the_metadata_advertises_what_the_door_does(gemini):
     meta = json.loads(_body(_run(oauth.handle_authorization_server_metadata, _scope())))
-    assert meta["issuer"] == "https://stack.templetwo.com/gemini"
+    assert meta["issuer"] == "https://stack.example/gemini"
     assert meta["code_challenge_methods_supported"] == ["S256"]
     assert meta["grant_types_supported"] == ["authorization_code", "refresh_token"]
     assert "client_id_metadata_document_supported" not in meta
@@ -530,7 +530,7 @@ def test_a7_a_gemini_pass_gets_401_at_the_other_doors(all_doors):
 def test_a7_a_gemini_pass_with_a_rewritten_audience_gets_401(all_doors):
     path = oauth._token_path("access", all_doors["gemini"])
     data = json.loads(path.read_text())
-    data["audience"] = "https://stack.templetwo.com/claude/mcp"
+    data["audience"] = "https://stack.example/claude/mcp"
     path.write_text(json.dumps(data))
     assert _gate(mcp_http.handle_gemini_mcp, "/gemini/mcp", all_doors["gemini"])[0] == 401
 
@@ -544,7 +544,7 @@ def test_a7_no_pass_at_all_gets_401_with_the_discovery_pointer(gemini):
     status, headers = _gate(mcp_http.handle_gemini_mcp, "/gemini/mcp", "")
     assert status == 401
     assert (
-        b'resource_metadata="https://stack.templetwo.com/.well-known/oauth-protected-resource/gemini/mcp"'
+        b'resource_metadata="https://stack.example/.well-known/oauth-protected-resource/gemini/mcp"'
         in headers[b"www-authenticate"]
     )
 

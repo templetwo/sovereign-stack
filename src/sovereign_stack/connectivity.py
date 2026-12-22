@@ -39,6 +39,8 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .public_address import public_base_url
+
 # ── Status constants ────────────────────────────────────────────────────────
 
 # Aggregate status codes — stable strings, callers branch on them.
@@ -48,6 +50,7 @@ STATUS_DOWN = "down"  # expected running, not running
 STATUS_STALE = "stale"  # periodic, ran but >2x cadence ago
 STATUS_UNKNOWN = "unknown"  # launchctl reports unknown / parse failed
 STATUS_DISABLED = "disabled"  # plist marked disabled — informational
+STATUS_NOT_SET = "not_set"  # nothing to check: the owner has set no address
 
 # Endpoint kinds
 KIND_ALWAYS_ON = "always_on"
@@ -95,6 +98,15 @@ class Endpoint:
     health_count_min: int | None = None
     cadence_seconds: int | None = None
     log_path: str | None = None
+
+
+def _edge_health_url() -> str | None:
+    """The owner's own public heartbeat: PUBLIC_BASE_URL + /api/heartbeat, read
+    from this process's environment when the module is loaded. None when it is
+    not set, and the `edge` row then says so (2026-12-22): it used to test one
+    fixed address, so another owner's working Stack could read as theirs."""
+    base = public_base_url()
+    return f"{base}/api/heartbeat" if base else None
 
 
 ENDPOINTS: list[Endpoint] = [
@@ -161,7 +173,7 @@ ENDPOINTS: list[Endpoint] = [
         label=None,  # not a launchd service; HTTP-only, per check_status
         kind=KIND_ALWAYS_ON,
         description="Public round trip through Cloudflare to the bridge",
-        health_url="https://stack.templetwo.com/api/heartbeat",
+        health_url=_edge_health_url(),
         health_match='"status":"ok"',
     ),
     # 2026-08-03 succession: the watchman replaced BOTH comms organs under the
@@ -379,6 +391,8 @@ def check_status(
     Return the current status of one endpoint.
 
     Decision tree:
+      0. No launchctl label and no health_url (`edge` with no public address
+         set): nothing to check, STATUS_NOT_SET.
       1. If endpoint has a launchctl label, query it. If unknown, return
          STATUS_UNKNOWN unless we have an HTTP health probe (in which case
          the probe alone is the source of truth).
@@ -415,6 +429,16 @@ def check_status(
     launchctl_text = None
     if endpoint.label:
         launchctl_text = _launchctl_print_text(endpoint.label)
+
+    if endpoint.label is None and not endpoint.health_url:
+        # No service here and no address there: nothing was checked, so this is
+        # neither a pass nor a failure.
+        status.status = STATUS_NOT_SET
+        status.notes.append(
+            "no public address is set (PUBLIC_BASE_URL is not in this process's "
+            "environment), so the public path was not checked"
+        )
+        return status
 
     if endpoint.label is None:
         # HTTP-only endpoint (e.g. `edge`). It has no launchd identity, so

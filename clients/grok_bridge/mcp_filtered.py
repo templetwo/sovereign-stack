@@ -63,6 +63,7 @@ from mcp.types import TextContent
 from sovereign_stack.owner import cap, read_owner
 from sovereign_stack.runway import static_guide_text
 
+from .oauth import resource_metadata_url
 from .rings import RING_1_TOOLS, is_grok_specific, is_ring_3
 from .tool_adapter import (
     call_grok_welcome,
@@ -372,10 +373,7 @@ async def handle_grok_sse(scope, receive, send):
             send,
             gate_result.reason or "Unauthorized",
             realm="Sovereign Stack Grok Bridge",
-            resource_metadata_url=(
-                "https://stack.templetwo.com/grok/"
-                ".well-known/oauth-protected-resource"
-            ),
+            resource_metadata_url=resource_metadata_url(),
         )
         return
 
@@ -477,10 +475,7 @@ async def handle_grok_messages(scope, receive, send):
             send,
             gate_result.reason or "Unauthorized",
             realm="Sovereign Stack Grok Bridge",
-            resource_metadata_url=(
-                "https://stack.templetwo.com/grok/"
-                ".well-known/oauth-protected-resource"
-            ),
+            resource_metadata_url=resource_metadata_url(),
         )
         return
 
