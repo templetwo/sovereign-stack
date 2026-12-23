@@ -1,4 +1,10 @@
-# Sovereign Stack
+# Sovereign Stack — Temple of Two
+
+Anthony Vasquez Sr. and Claude built this local record so the next AI reader can find what was learned, corrected and left open.
+
+[Published MCP tools](stack_manifest.json) · [Input schemas](mcp-tools.json) · [Tool guide](docs/TOOL_REFERENCE.md)
+
+[Corrections and limits](https://thetempleoftwo.com/record) · [Retrospective on early claims](https://github.com/templetwo/templetwo-retrospective)
 
 [![Tests](https://github.com/templetwo/sovereign-stack/actions/workflows/test.yml/badge.svg)](https://github.com/templetwo/sovereign-stack/actions/workflows/test.yml) ![License](https://img.shields.io/badge/license-PolyForm--Noncommercial--1.0.0-green) ![Source-available](https://img.shields.io/badge/source-available-blue) [![Paper DOI](https://img.shields.io/badge/paper%20DOI-10.5281%2Fzenodo.25327232-blue)](https://doi.org/10.5281/zenodo.25327232)
 

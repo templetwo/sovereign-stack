@@ -138,14 +138,17 @@ can't report success, and a query can't hand back a partial answer dressed as
 complete. Three more surfaces now hold the same standard, and each was earned
 by a measured failure rather than designed in the abstract.
 
-**The stack describes itself by projection, not assertion.**
-`python -m sovereign_stack.manifest --check` builds the capability surface from
-the same `list_tools()` coroutine MCP clients call, and CI fails the build when
-this README, `pyproject.toml`, the live registry, and `stack_manifest.json`
-disagree. The rule it enforces: *a count without an as-of is drift; a count
-with an as-of is history.* Current counts live in the generated block at the
-top of this file and nowhere else. Dated statements elsewhere are history and
-are allowed to stay — they were true once, and the record should say when.
+**The Stack generates its own tool list.**
+The [manifest](../stack_manifest.json) names the tools that `list_tools()` publishes
+after retirements. The [tool guide](TOOL_REFERENCE.md) lists their arguments.
+The [JSON catalog](../mcp-tools.json) gives the full MCP `tools/list` result with
+default owner settings. For a specific connection, ask that server for its list.
+
+After changing a tool, run `python -m sovereign_stack.manifest --write`.
+CI runs `python -m sovereign_stack.manifest --check` and rejects outdated
+names, descriptions or input schemas even when the count stays the same.
+Current counts in the [README](../README.md) belong in its generated block.
+Give historical counts an explicit date.
 
 **Health means reach, not presence.**
 `connectivity.py` used to call the tunnel "opaque from the host side" and rely

@@ -72,6 +72,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from .tool_reference import public_tools, render_reference
+
 try:  # Python 3.11+
     import tomllib as _tomllib
 except ModuleNotFoundError:  # Python 3.10, where _read_description_plain stands in
@@ -145,6 +147,8 @@ def build_manifest(*, repo_root: Path | None = None, tests_collected: int | None
         raise ManifestError("could not parse version from pyproject.toml")
 
     names = sorted(live_tool_names())
+    if len(names) != len(set(names)):
+        raise ManifestError("duplicate tool names in the published registry")
     if not names:
         # Defense in depth. live_tool_names() already refuses to return an
         # empty registry, but this function must not depend on a helper's
@@ -390,7 +394,9 @@ def _main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--write", action="store_true", help="write stack_manifest.json and update the README block"
+        "--write",
+        action="store_true",
+        help="refresh the manifest, README block and tool references",
     )
     parser.add_argument(
         "--check", action="store_true", help="fail if prose and projection disagree"
@@ -406,7 +412,17 @@ def _main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     readme = readme_path.read_text(encoding="utf-8")
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
 
+    if args.write or args.check:
+        tools = public_tools()
+        if sorted(tool["name"] for tool in tools) != manifest["tools"]:
+            raise ManifestError("public tool names differ from the running registry")
+        references = render_reference(tools)
+
     if args.write:
+        for filename, content in references.items():
+            path = root / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
         (root / "stack_manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
@@ -415,12 +431,18 @@ def _main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             _, tail = rest.split(END_MARK, 1)
             readme_path.write_text(head + render_block(manifest) + tail, encoding="utf-8")
         print(
-            f"wrote stack_manifest.json ({manifest['tools_count']} tools, v{manifest['version']})"
+            f"wrote manifest and tool references ({manifest['tools_count']} tools, v{manifest['version']})"
         )
         return 0
 
     if args.check:
         problems = check_docs_against_manifest(manifest, readme, pyproject)
+        for filename, content in references.items():
+            path = root / filename
+            if not path.is_file() or path.read_text(encoding="utf-8") != content:
+                problems.append(
+                    f"{filename} is missing or stale. Run python -m sovereign_stack.manifest --write"
+                )
         committed = root / "stack_manifest.json"
         if not committed.exists():
             problems.append(
