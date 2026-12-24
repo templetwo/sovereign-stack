@@ -43,14 +43,14 @@ class TestNavigabilityFixes:
     # -----------------------------------------------------------------------
 
     def test_domain_contains_narrows_compound_dir(self):
-        """domain_contains='frank-jones' returns entries from
-        'frank-jones,greene-street,cbd' and NOT from unrelated domains.
+        """domain_contains='garden-notes' returns entries from
+        'garden-notes,north-bed,tomatoes' and NOT from unrelated domains.
 
         Proof: exact domain= match would fail (compound dir name != tag).
         """
         # Write two entries: one in a compound domain, one unrelated.
         self.mem.record_insight(
-            "frank-jones,greene-street,cbd",
+            "garden-notes,north-bed,tomatoes",
             "compound domain entry",
             0.6,
             "sess1",
@@ -63,7 +63,7 @@ class TestNavigabilityFixes:
         )
 
         # Exact domain= would NOT find the compound dir entry.
-        self.mem.recall_insights(domain="frank-jones")
+        self.mem.recall_insights(domain="garden-notes")
         # The exact domain search falls back to all-domains when the path
         # doesn't exist — so we test that domain_contains narrows while
         # the unnarrowed all-domains returns both.
@@ -71,16 +71,16 @@ class TestNavigabilityFixes:
         assert len(all_results) == 2, "baseline: both domains visible"
 
         # domain_contains should return ONLY the compound dir entry.
-        narrowed = self.mem.recall_insights(domain_contains="frank-jones")
+        narrowed = self.mem.recall_insights(domain_contains="garden-notes")
         assert len(narrowed) == 1, (
-            f"domain_contains='frank-jones' should return 1 entry; got {len(narrowed)}"
+            f"domain_contains='garden-notes' should return 1 entry; got {len(narrowed)}"
         )
         assert "compound domain entry" in narrowed[0]["content"]
 
     def test_domain_contains_case_insensitive(self):
         """Substring match is case-insensitive."""
-        self.mem.record_insight("FrAnK-JoNeS,CBD", "mixed case domain", 0.5, "sess1")
-        results = self.mem.recall_insights(domain_contains="frank-jones")
+        self.mem.record_insight("GaRdEn-NoTeS,TOMATOES", "mixed case domain", 0.5, "sess1")
+        results = self.mem.recall_insights(domain_contains="garden-notes")
         assert len(results) == 1
         assert "mixed case domain" in results[0]["content"]
 
@@ -99,7 +99,7 @@ class TestNavigabilityFixes:
         self.mem.record_open_thread(
             "does compound domain filtering work?",
             "context",
-            "frank-jones,cbd",
+            "garden-notes,tomatoes",
             "sess1",
         )
         self.mem.record_open_thread(
@@ -112,7 +112,7 @@ class TestNavigabilityFixes:
         all_threads = self.mem.get_open_threads(limit=50)
         assert len(all_threads) == 2, "baseline: both threads visible"
 
-        narrowed = self.mem.get_open_threads(domain_contains="frank-jones", limit=50)
+        narrowed = self.mem.get_open_threads(domain_contains="garden-notes", limit=50)
         assert len(narrowed) == 1
         assert "compound" in narrowed[0]["question"]
 

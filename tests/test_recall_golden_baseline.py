@@ -117,8 +117,8 @@ def fixture_chronicle(tmp_path: Path) -> dict:
     # compound domain dir to exercise domain_contains.
     recs["compound"] = _write_entry(
         root,
-        "frank-jones,greene-street",
-        "compound domain entry about routing through greene street",
+        "garden-notes,north-bed",
+        "compound domain entry about routing through north bed",
         timestamp="2026-06-09T09:00:00+00:00",
         intensity=0.6,
         layer="hypothesis",
@@ -255,7 +255,7 @@ class TestRecallGoldenNoLedger:
     def test_domain_contains(self, fixture_chronicle):
         mem = _memory(fixture_chronicle)
         recs = fixture_chronicle["recs"]
-        result = mem.recall_insights(domain_contains="frank-jones")
+        result = mem.recall_insights(domain_contains="garden-notes")
         assert result == [recs["compound"]]
 
     def test_start_date(self, fixture_chronicle):

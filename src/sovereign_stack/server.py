@@ -1373,7 +1373,7 @@ def _registered_tools():
                                 "Case-insensitive substring filter applied against the full "
                                 "thread domain string (file stem). Narrows to threads whose "
                                 "domain contains this token — useful for compound domains like "
-                                "'frank-jones,greene-street,cbd' where a single tag would not "
+                                "'garden-notes,north-bed,tomatoes' where a single tag would not "
                                 "exact-match via `domain`. Omit to match all domains."
                             ),
                         },
