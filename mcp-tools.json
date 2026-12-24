@@ -317,7 +317,7 @@
           },
           "domain_contains": {
             "type": "string",
-            "description": "Case-insensitive substring filter applied against the full thread domain string (file stem). Narrows to threads whose domain contains this token — useful for compound domains like 'frank-jones,greene-street,cbd' where a single tag would not exact-match via `domain`. Omit to match all domains."
+            "description": "Case-insensitive substring filter applied against the full thread domain string (file stem). Narrows to threads whose domain contains this token — useful for compound domains like 'garden-notes,north-bed,tomatoes' where a single tag would not exact-match via `domain`. Omit to match all domains."
           },
           "offset": {
             "type": "integer",
@@ -559,7 +559,7 @@
           },
           "domain_contains": {
             "type": "string",
-            "description": "Case-insensitive substring matched against the domain directory name. Narrows to any domain whose name contains this token — useful for compound domains like 'frank-jones,greene-street,cbd' where a single tag such as 'frank-jones' would not exact-match. Applied on top of `domain` when both are given. Omit (default) to match all domains (backward-compatible)."
+            "description": "Case-insensitive substring matched against the domain directory name. Narrows to any domain whose name contains this token — useful for compound domains like 'garden-notes,north-bed,tomatoes' where a single tag such as 'garden-notes' would not exact-match. Applied on top of `domain` when both are given. Omit (default) to match all domains (backward-compatible)."
           },
           "order": {
             "type": "string",

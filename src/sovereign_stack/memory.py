@@ -665,8 +665,8 @@ RECALL_INSIGHTS_SCHEMA_EXTENSIONS = {
         "description": (
             "Case-insensitive substring matched against the domain directory name. "
             "Narrows to any domain whose name contains this token — useful for compound "
-            "domains like 'frank-jones,greene-street,cbd' where a single tag such as "
-            "'frank-jones' would not exact-match. Applied on top of `domain` when both "
+            "domains like 'garden-notes,north-bed,tomatoes' where a single tag such as "
+            "'garden-notes' would not exact-match. Applied on top of `domain` when both "
             "are given. Omit (default) to match all domains (backward-compatible)."
         ),
     },
@@ -2327,7 +2327,7 @@ class ExperientialMemory:
             domain_contains: Case-insensitive substring filter applied against the
                     full domain string (file stem). Matches any thread whose domain
                     contains this token — useful for compound domains like
-                    "frank-jones,greene-street,cbd" where domain="frank-jones" does
+                    "garden-notes,north-bed,tomatoes" where domain="garden-notes" does
                     not exact-match. Applied after `domain` if both are given. Has
                     no effect when None (default — backward-compatible).
             offset: Skip the first N matched threads (for pagination). Default 0.
@@ -2803,7 +2803,7 @@ class ExperientialMemory:
                 hides — superseded entries are returned annotated in place.
             domain_contains: Case-insensitive substring matched against the domain
                 directory name. Useful for finding entries in compound domains like
-                "frank-jones,greene-street,cbd" using a single tag ("frank-jones").
+                "garden-notes,north-bed,tomatoes" using a single tag ("garden-notes").
                 Applied after `domain` if both are given; ignored when None (default).
             order: Sort order for results. One of:
                 Every order compares the MOMENT a stamp names, not its text

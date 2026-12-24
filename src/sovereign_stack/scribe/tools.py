@@ -407,8 +407,8 @@ SCRIBE_TOOLS: list[ToolSpec] = [
                     "description": (
                         "Case-insensitive substring matched against the domain directory name. "
                         "Narrows to entries in any domain whose name contains this token. "
-                        "Useful for compound domains: 'frank-jones' matches "
-                        "'frank-jones,greene-street,cbd'. Omit to search all domains."
+                        "Useful for compound domains: 'garden-notes' matches "
+                        "'garden-notes,north-bed,tomatoes'. Omit to search all domains."
                     ),
                 },
                 "order": {
