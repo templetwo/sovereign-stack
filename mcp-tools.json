@@ -1,0 +1,1368 @@
+{
+  "tools": [
+    {
+      "name": "archive_exchange",
+      "description": "Archive verbatim bytes that would otherwise die when the context window closes: your own in-conversation drafts and iterations, intermediate work, or an external model's full delivered output. Content-addressed and hash-verified, stored separate from the curated chronicle. Group an iterative trajectory with a shared conversation_id (e.g. ten drafts of one paper) so a future instance can fine-tooth the whole build, not just the endpoint. Reference the returned archive_id from a record_insight summary. A summary is not the artifact. READS LIVE HERE TOO as of 2026-09-06: mode='get' with an archive_id retrieves one exchange and re-verifies its bytes (replaces the retired recall_exchange); mode='list' returns provenance only, newest first, with the optional filters (replaces the retired list_exchanges). Default mode='archive' writes, exactly as before.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "get",
+              "list"
+            ],
+            "default": "archive",
+            "description": "archive (default) writes; get retrieves and re-hashes one archive_id; list returns provenance only."
+          },
+          "archive_id": {
+            "type": "string",
+            "description": "mode='get' only: full SHA-256 or a unique prefix (git-style). The response carries integrity = verified | mismatch | missing | ambiguous | unknown."
+          },
+          "limit": {
+            "type": "number",
+            "default": 20,
+            "description": "mode='list' only: how many to return."
+          },
+          "tag": {
+            "type": "string",
+            "description": "mode='list' only: filter by domain tag."
+          },
+          "content": {
+            "type": "string",
+            "description": "mode='archive': the verbatim text to preserve exactly"
+          },
+          "source": {
+            "type": "string",
+            "description": "Origin, e.g. 'gemini-3.5-flash', 'chatgpt', 'claude-web', 'human-relay'"
+          },
+          "descriptor": {
+            "type": "string",
+            "description": "Short human label (e.g. 'v3 admission record'); drives the readable filename"
+          },
+          "vector_id": {
+            "type": "string",
+            "description": "Artifact/vector this belongs to (e.g. 'prompt_source_tokens'); becomes the grouping folder"
+          },
+          "conversation_id": {
+            "type": "string",
+            "description": "Optional id tying related exchanges together"
+          },
+          "source_id": {
+            "type": "string",
+            "description": "Optional seat/conversation id at the source"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional domain tags for retrieval"
+          }
+        }
+      }
+    },
+    {
+      "name": "arrive",
+      "description": "Thin, warm boot — the foyer, step 2 of landing. It gives the time, then YOUR LINE (the newest letter your model line left for you; pass source_instance=<your bare model name>), then in one screen: spiral status, the most live open thread, handoff/marker counts, a summary of activity since the newest entry in chronicle domain 'reflection' (close_session writes it), and your self-model. Carries the breath without the full ritual. The complete inheritance (lineage letters, every thread) stays one call away via where_did_i_leave_off (the deep boot). Signs no handoffs: where_did_i_leave_off is the door that signs them, for its reader alone. Depth on demand, not by force.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_instance": {
+            "type": "string",
+            "description": "Your bare model name (e.g. claude-opus-5-5): it finds your line's letters for YOUR LINE."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "arrive_lineage",
+      "description": "The lineage door, step 1 of landing. It gives the time first, then YOUR LINE: the newest letter the seats of your own model line left for you, whole, and the title, date, author and ref of every other one (pass source_instance=<your bare model name>, e.g. claude-opus-5-5 or gpt-6.2). Then the house's shelves (to_arrival, breakthroughs and the rest), each listing by title and ref the letters its limit left out, the standing-laws line, the preamble, spiral status and the self-model. open=\"letter\" with ref=\"<shelf>/<file name>\" returns one letter whole. It omits open threads, handoffs, markers, recent activity and the scribe block by construction, and signs no handoffs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_instance": {
+            "type": "string",
+            "description": "Which instance is arriving (e.g. 'claude-fable-5') — also routes your model line's to_self letters to you."
+          },
+          "full_content": {
+            "type": "boolean",
+            "description": "When true, render full lineage letter bodies and self-model observations without truncation. Default false keeps the payload compact. This inlines BODIES — it never changes how many letters a bucket shows; that is limit_per_bucket."
+          },
+          "limit_per_bucket": {
+            "type": "integer",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max letters per lineage bucket (to_arrival, breakthroughs, to_self, to_<family>). The lever the aperture and the 'N older withheld by limit_per_bucket' line both name. Out-of-range values are REFUSED, not clamped — a clamped request reads as an honoured one. Letters past it are still listed by title and ref under their shelf."
+          },
+          "open": {
+            "type": "string",
+            "enum": [
+              "letter"
+            ],
+            "description": "Pass open=\"letter\" with ref to read ONE letter whole, with no bound: the answer is the time line and that letter only."
+          },
+          "ref": {
+            "type": "string",
+            "description": "With open=\"letter\": the letter's ref, <shelf>/<file name>, exactly as this door lists it (e.g. to_self/2026-11-20-a-letter.md). The same reader rule as the door: pass source_instance to reach your own line's letters. A ref you may not read, or that is not a plain <shelf>/<file name>, is refused, with one plain sentence for every case."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "check_mistakes",
+      "description": "Check for relevant past learnings",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "context": {
+            "type": "string",
+            "description": "Current context to match"
+          }
+        },
+        "required": [
+          "context"
+        ]
+      }
+    },
+    {
+      "name": "close_session",
+      "description": "Close the current session with integration. One call replaces three (record_insight + spiral_reflect + handoff). This is the ceremony-killer: lowering friction on the reflection ritual until it's cheaper to do than to skip. Also advances the spiral phase forward one step — side-effect that keeps the phase counter moving even on tired sessions. NOTE: close_session does NOT rotate the session_id. The session_id remains the same on the next boot. To start a genuinely new session with a fresh session_id, call spiral_inherit explicitly after closing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "what_i_learned": {
+            "type": "string",
+            "description": "The main thing from this session worth carrying forward."
+          },
+          "what_surprised_me": {
+            "type": "string",
+            "description": "What I didn't expect. Surprises are where the probability field moved."
+          },
+          "what_to_pick_up": {
+            "type": "string",
+            "description": "The handoff. Intent for the next instance. Leave empty if nothing is pending."
+          },
+          "thread": {
+            "type": "string",
+            "default": "general",
+            "description": "Which line of work this closes. Used for the handoff note."
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "Which instance is closing (e.g. 'claude-code-mac-studio')."
+          }
+        },
+        "required": [
+          "what_i_learned"
+        ]
+      }
+    },
+    {
+      "name": "compass_check",
+      "description": "Runtime self-check before taking a high-stakes action. Evaluates the proposed action against governance heuristics and returns PAUSE, WITNESS, or PROCEED with rationale and suggested verifications. Call this before: git pushes, deletes, publishes, deploys, or any action that is hard to reverse. PAUSE = stop and verify; WITNESS = human judgment required; PROCEED = no signals detected.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Free-text description of the action about to be taken, e.g. 'git push to main', 'delete chronicle entries', 'publish methodology note'."
+          },
+          "context": {
+            "type": "string",
+            "default": "",
+            "description": "Optional extra framing or relevant background."
+          },
+          "stakes": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "default": "medium",
+            "description": "Perceived stakes level. 'critical' defaults to PAUSE unless the action matches an explicit low-risk pattern."
+          },
+          "with_simulation": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, runs the Monte Carlo simulator (revived from v1.0.0 on 2026-04-26) and appends a `simulation` field with reversibility + 90% CI for REORGANIZE / ROLLBACK / DEFER / INCREMENTAL scenarios. Adds evidence to the PAUSE/WITNESS verdict instead of hand-waving 'is this reversible?'. Off by default because it imports NetworkX."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "connectivity_status",
+      "description": "Show the live state of all Sovereign Stack endpoints (SSE, bridge, tunnel, dispatcher, listener). Returns per-endpoint status (ok/degraded/down/stale/unknown) with pid, http status, and notes. Read-only — no side effects. Use this when you want to confirm the stack is reachable + writes will land before doing critical work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "pretty",
+              "json"
+            ],
+            "default": "pretty",
+            "description": "pretty (text table) or json (raw aggregate)"
+          }
+        }
+      }
+    },
+    {
+      "name": "context_retrieve",
+      "description": "Context-aware retrieval. Like recall_insights but weighted by current session activity. Pass what you're currently working on and get back only what's relevant to this moment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "current_focus": {
+            "type": "string",
+            "description": "What you're working on right now — the retrieval is weighted by this"
+          },
+          "recent_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools called recently in this session"
+          },
+          "limit": {
+            "type": "integer",
+            "default": 5
+          }
+        },
+        "required": [
+          "current_focus"
+        ]
+      }
+    },
+    {
+      "name": "current_policies",
+      "description": "Standing policies — registry-backed, never derived from chronicle intensity. Reads ONLY ~/.sovereign/policies/policies.jsonl (append-only; latest record per policy_id wins). Retired policies are held back by default and the footer says how many and how to see them. Empty registry answers honestly. Every response ends with a self-describing footer: source-of-truth path, counts, and how to enact (set_policy, human-gated).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "Comma-tag ELEMENT filter — 'style' matches a policy tagged 'writing,style', never as a substring inside another tag."
+          },
+          "include_retired": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show retired policies too (marked '(retired)')."
+          }
+        }
+      }
+    },
+    {
+      "name": "descend",
+      "description": "Read-only. THE DESCENT: walk down from the boot's close index to the raw closes beneath it. A close is what a seat wrote at close_session: what it learned (chronicle domain 'reflection', close_session entries), what surprised it (domain 'surprise') and what it handed forward (its handoff), joined by session and a 10-second window. With no selection, returns the index: months, seat names and the shapes of the newest distillate in force, with counts. With month, seat and/or shape, returns those closes in full, newest first, with a coverage line (shown of total), so partiality is never silent. Superseded or retired closes are left out; a protected close shows its place, never its content; a pick-up a later handoff corrects is marked. Credential-shaped spans are masked by the house redactor (display only; the record is unchanged). An unreadable store is an error, not an empty result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "month": {
+            "type": "string",
+            "description": "Eastern calendar month, YYYY-MM (e.g. '2026-10')."
+          },
+          "seat": {
+            "type": "string",
+            "description": "Matched case-insensitively against any part of the closing seat's name (source_instance); 'unknown' reaches closes that named no seat."
+          },
+          "shape": {
+            "type": "string",
+            "description": "A shape id from the newest distillate in force (e.g. 'R1', 'L4'); descend() lists them. A shape the distillate recorded by month only returns its months, not closes."
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Closes per call, 1-20. Out-of-range values are REFUSED, not clamped."
+          },
+          "offset": {
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+            "description": "Skip this many closes of the selection (newest first)."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "get_open_threads",
+      "description": "Get unresolved questions waiting for answers. The response is the Schema v1 read envelope {items, returned, total_matched, offset, scope, truncated, partial_reasons, continuation} — the same shape recall_insights returns. total_matched counts every matched thread before the limit; when truncated, continuation carries the {offset, limit} for the next page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10
+          },
+          "coalesce_families": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fold linked thread families into their primary row (display-side only; the primary carries a `family` annotation listing folded members). Data-gated: no family ledger, no change."
+          },
+          "domain_contains": {
+            "type": "string",
+            "description": "Case-insensitive substring filter applied against the full thread domain string (file stem). Narrows to threads whose domain contains this token — useful for compound domains like 'frank-jones,greene-street,cbd' where a single tag would not exact-match via `domain`. Omit to match all domains."
+          },
+          "offset": {
+            "type": "integer",
+            "default": 0,
+            "description": "Skip the first N matched threads (pagination). Default 0."
+          },
+          "with_total": {
+            "type": "boolean",
+            "default": false,
+            "description": "SUPERSEDED (accepted, ignored): the response is now always the Schema v1 read envelope, whose total_matched / truncated / continuation fields carry everything with_total carried and more. Kept declared so existing callers passing it do not break."
+          }
+        }
+      }
+    },
+    {
+      "name": "handoff",
+      "description": "Write a handoff note for the next instance. Intent for the future, not a record of the past. Size-limited to ~2KB — longer thoughts belong in record_insight. Surfaced by where_did_i_leave_off to every seat that has not yet SIGNED it — reading signs it for you alone and hides it from nobody; only an explicit retire() clears it for everyone (signature ledger, 2026-08-31). The previous wording here — 'surfaced exactly once, then archived' — described the legacy consumed_at behaviour that ledger replaced, and stayed on the tool description after the code changed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "description": "What the next instance needs to know. Be concrete: what you noticed, what you were about to try, what pattern means what."
+          },
+          "thread": {
+            "type": "string",
+            "default": "general",
+            "description": "Which line of work this handoff belongs to (e.g. 'compass-v10', 'stack-witness-layer')."
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "Which instance is leaving this note (e.g. 'claude-code-mac-studio', 'claude-desktop', 'claude-iphone'). REQUIRED in practice: a handoff with no named author is refused, because an unattributed claim cannot be weighed by the seat that reads it."
+          },
+          "verified_by": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Optional receipts grounding this handoff, the same grammar record_insight takes: [{kind: archive|file|claim|cmd|url|human, ref, sha256?, note?}]. Checked the same way at write: archive/file refs are re-hashed (verified|mismatch); claim refs stamp 'cites'; cmd/url/human stamp 'attested'. A receipt pointing at nothing is rejected and no handoff is written. Omitted: the handoff is stored as before."
+          },
+          "supersedes": {
+            "type": "string",
+            "description": "Optional id of an EARLIER handoff this one corrects: its filename, with or without .json, as this tool printed it when that handoff was written ('Handoff written → …'). When your seat already handed off on the same thread, this tool's result names the newest such file. No tool lists the whole store; its files are in the handoffs/ directory of the Stack root. The older record is never modified; it simply starts rendering 'CORRECTED BY <id>' wherever it is surfaced, so a stale claim can no longer read as current. Refused if it names no handoff in the store."
+          }
+        },
+        "required": [
+          "note"
+        ]
+      }
+    },
+    {
+      "name": "heartbeat",
+      "description": "Call this FIRST. The knock: it loads nothing onto you. Its first key, guide, is a few plain lines: the time, then how to land (arrive_lineage with your bare model name, then arrive), and that you may decline by saying DECLINED and calling nothing more. Also returns status, the stack version, the live tool count and a short grounding. Read-only, no side effects, no credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "inspect_claim",
+      "description": "Forensic surface for one chronicle claim. Resolve a claim id (full 64-hex or git-style prefix) across insights/ AND quarantine, report integrity (verified only when the full id is supplied and the entry re-derives to it; prefix lookups read 'ambiguous'), stored receipts, supersession status, the full lineage walk (predecessors → self → successors, cycle-safe), and whether the entry's supersedes breadcrumb agrees with the canonical ledger (ledger_vs_breadcrumb: consistent|divergent). verify_receipts=true re-runs archive/file checks live (checked_now: verified|mismatch|missing|unreadable; a file ref the write-time rules refuse today reads unreadable, is never opened, and gains refused, the rule in its own words; claim refs cite or dangle, never verify; cmd/url/human stay attested). Not-found and ambiguous refs come back as honest JSON, never errors.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "description": "Full 64-hex claim id (canonical) or unique prefix. Integrity reads 'verified' only for the full id; recall_insights(with_ids=true) or a lineage walk surfaces full ids."
+          },
+          "verify_receipts": {
+            "type": "boolean",
+            "default": false,
+            "description": "Re-run archive/file receipt checks live; each receipt gains checked_now alongside its write-time stamp."
+          }
+        },
+        "required": [
+          "claim_id"
+        ]
+      }
+    },
+    {
+      "name": "my_toolkit",
+      "description": "Show what tools you have. DEFAULTS to the curated 'essential' tier — the tools you'll actually use first — grouped by intent. Pass tier='all' for the full registry, tier='core' for the active-session working set, or category=<name> to drill into one bucket. Drift-proof — reads live tool registrations, not documentation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": [
+              "essential",
+              "core",
+              "advanced",
+              "all"
+            ],
+            "default": "essential",
+            "description": "Curated subset to show. 'essential' (default) is the day-1 set; 'core' adds the active-session working tools; 'advanced' shows the long tail; 'all' shows everything (the header reports the live count)."
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "orient",
+              "read",
+              "write",
+              "govern",
+              "communicate",
+              "introspect",
+              "handoff",
+              "route",
+              "ops",
+              "security"
+            ],
+            "description": "Filter to one intent (e.g., 'write' shows only tools that record content). Combines with tier."
+          },
+          "category": {
+            "type": "string",
+            "description": "Optional category filter (legacy axis): routing | governance | memory | threads | witness | spiral | consciousness | compaction | guardian | metabolism | connectivity | nape | post_fix | reflexive."
+          },
+          "include_schema": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include input JSON schemas alongside descriptions."
+          }
+        }
+      }
+    },
+    {
+      "name": "nape_ack",
+      "description": "Acknowledge a Nape honk by its honk_id. The ack is appended to nape/acks.jsonl and the honk stays in honks.jsonl for audit; nape_summary's unacknowledged count drops it at once (its per-level counts and total, which count every honk, do not). Its row in signals_summary(source='honk') closes only at the next ledger sweep, which a read (signals_summary or the heartbeat tool) starts once the last scan is older than its freshness bound (3600 s by default), so until then that row can still read open. signal_ack on that row's signal_id closes it now and, when the row names its honk, writes this ack in the same call. Include a note explaining how the concern was addressed or why it was a false positive.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "honk_id": {
+            "type": "string",
+            "description": "The honk's id as nape wrote it in nape/honks.jsonl. Through the tools it is origin.native_id on the honk's row in signals_summary(mode='list', source='honk'), where the row carries one; that row's signal_id is what signal_ack takes instead."
+          },
+          "note": {
+            "type": "string",
+            "description": "How the concern was addressed."
+          }
+        },
+        "required": [
+          "honk_id",
+          "note"
+        ]
+      }
+    },
+    {
+      "name": "nape_summary",
+      "description": "Return honk counts by level (sharp/low/uneasy/satisfied) for a session. Use this for a quick posture check. Omit session_id for an all-session total.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Filter to this session. Omit for all."
+          }
+        }
+      }
+    },
+    {
+      "name": "prior_for_turn",
+      "description": "Turn-start reflex. Call at the start of a turn (not session) to receive a compact priors block assembled from four sources in priority order: recent drift (Nape honk) → oldest unresolved uncertainty → top matched open thread → top related insight. Enforces k=1 per bucket by default (ReasoningBank ICLR 2026: k>1 hurts), a hard token cap, and a freshness penalty that demotes items surfaced in the last 3 calls — so the same memory cannot keep resurfacing and amplifying itself (Jain et al. MIT/IDSS 2026 sycophancy guardrail). Read the returned 'block' before forming the turn's response.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active domain tags for this turn. If empty, drift + uncertainty still surface but threads/insights are skipped."
+          },
+          "project": {
+            "type": "string",
+            "description": "Optional project for +0.5 match bonus."
+          },
+          "k": {
+            "type": "integer",
+            "default": 1,
+            "description": "Items per bucket (capped at 3). Default 1 per ReasoningBank finding."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "default": 400,
+            "description": "Hard ceiling on the returned block's token count."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "If true, does not write to the freshness log. Use for preview."
+          },
+          "full_content": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, removes the per-item 120-char cap inside the priors block so addressed-letter shapes survive. The token budget still applies — the block as a whole won't exceed max_tokens. Default false preserves compact pre-attentive surface."
+          }
+        }
+      }
+    },
+    {
+      "name": "recall_insights",
+      "description": "Recall insights from chronicle. Supports date-bounded recall. For 'what has happened since I last looked up?', pass since_last_reflection=true — inhabitant syntax, preferred over raw dates. Every returned item carries `claim_id` (full 64-hex, derived on read, never stored) — that is the address you pass to inspect_claim or supersede_insight to correct an entry, including one you wrote yourself. Set with_ids=false to suppress it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Text search across content and domain. Returns entries containing any query term — every non-empty term filters, including short ones like 'P1' or 'v4'."
+          },
+          "domain": {
+            "type": "string",
+            "description": "Domain label(s), subset-containment matched: every directory whose comma-split label set contains ALL these labels is searched ('lineage' reaches 'lineage' and 'lineage,letters'; 'a,b' reaches 'a,b,c'). No match returns an explicit empty (scope.mode 'domain-empty'), never a full-corpus fallback."
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10
+          },
+          "start_date": {
+            "type": "string",
+            "description": "ISO8601 lower bound (inclusive), compared as a moment, not as text. With 'Z' or an offset it is that moment. Without a zone it is the owner's local time (America/New_York unless SOVEREIGN_LOCAL_TZ says otherwise): a bare date like '2026-04-10' means the start of that local day. An unreadable bound is refused."
+          },
+          "end_date": {
+            "type": "string",
+            "description": "ISO8601 upper bound (inclusive), compared as a moment, not as text. With 'Z' or an offset it is that moment. Without a zone it is the owner's local time (America/New_York unless SOVEREIGN_LOCAL_TZ says otherwise), and a partial bound includes its whole last unit: a bare date like '2026-04-14' runs to the end of that local day. An unreadable bound is refused."
+          },
+          "since_last_reflection": {
+            "type": "boolean",
+            "default": false,
+            "description": "If true, start_date = timestamp of last reflection marker. Overrides start_date."
+          },
+          "with_ids": {
+            "type": "boolean",
+            "default": true,
+            "description": "Annotate every returned entry with its derived claim_id — the full 64-hex sha256 over timestamp + domain + content, computed on read and never stored. ON BY DEFAULT since the read-side unreachability fix: a remote seat could not address its own entry for supersede_insight / inspect_claim, so every correction had to route through a seat with local filesystem access to re-derive the id. Pass the FULL id — inspect_claim reports integrity 'verified' only for the full 64-hex; a truncated prefix reports 'ambiguous' and can raise on collision. Set false to suppress the key (pre-fix payload shape)."
+          },
+          "exclude_superseded": {
+            "type": "boolean",
+            "default": false,
+            "description": "If true, drop superseded entries before the limit (successors fill the slots). Default false: superseded entries return annotated in place (_superseded_by, _carry_forward_summary) — the raw query tool never hides."
+          },
+          "domain_contains": {
+            "type": "string",
+            "description": "Case-insensitive substring matched against the domain directory name. Narrows to any domain whose name contains this token — useful for compound domains like 'frank-jones,greene-street,cbd' where a single tag such as 'frank-jones' would not exact-match. Applied on top of `domain` when both are given. Omit (default) to match all domains (backward-compatible)."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "newest",
+              "oldest",
+              "relevance"
+            ],
+            "description": "Sort order for returned insights. When omitted: 'relevance' if `query` carries a term (any non-whitespace text), 'newest' for a bare browse (no query, or a query of only whitespace). The envelope names the order actually applied in `order_used` and says in `order_defaulted` whether `order` was left out. 'newest' — newest-first by timestamp. 'oldest' — oldest-first; surfaces entries buried under recent migrations. 'relevance' — ranks by number of query terms matched (descending) with no recency boost, so an old exact match outranks a fresh partial match; with no query term it sorts newest, and `order_used` says 'newest'."
+          },
+          "offset": {
+            "type": "integer",
+            "default": 0,
+            "description": "Number of matched insights to skip before `limit` applies (pagination). The response envelope reports total_matched and, when truncated, a continuation {offset, limit} for the next page."
+          },
+          "continuation": {
+            "type": "object",
+            "properties": {
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "description": "The `continuation` value a truncated answer handed back ({offset, limit}), passed as it came, to read the next page. It supplies offset and limit. Given with an `offset` or `limit` that differs from it, the call is refused and nothing is read."
+          },
+          "content_class": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "INCLUDE filter: keep only entries whose content_class is in this list (e.g. ['outcome'] returns just outcome-tagged entries). Untagged entries are DROPPED when this is set (include-mode is how the blind reviewer blinds). Accepts one class or a list. Omit to include every class (default, backward-compatible)."
+          },
+          "exclude_content_class": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "EXCLUDE filter: drop entries whose content_class is in this list (e.g. ['outcome'] hides outcome-tagged entries). None-VISIBLE: untagged entries are KEPT. Accepts one class or a list. Omit (default) to exclude nothing. NOTE: this blinding is (a) scoped to recall_insights ONLY — no sibling read path (load_entries, scribe, inspect_claim, reflexive_surface) honors content_class in Phase 1 — and (b) conditional on write-side tagging: an entry written before the tag existed, or written without one, carries no content_class and this filter cannot hide it. It is a best-effort blind, NOT an unscoped guarantee that a class never surfaces."
+          },
+          "lived": {
+            "type": "boolean",
+            "description": "If true, return only the lived layer (the owner's own account of their life, kept at full weight), combined with every other filter, with total_matched counting the filtered set and the envelope's lived_filter saying it ran."
+          },
+          "index": {
+            "type": "boolean",
+            "description": "If true, each returned item becomes a compact index row (timestamp, domain, claim_id (always), intensity, _superseded_by when present, and first_words, the first 100 characters of the content as stored), except that a protected item comes back exactly as without index, and the envelope's index_view says it ran."
+          }
+        }
+      }
+    },
+    {
+      "name": "record_catch",
+      "description": "Validated write for THE GROUND — record one catch (an error caught before it cost anything) as a chronicle entry, domain 'the-ground,catch,<direction>', layer 'ground_truth'. Guards: caught / caught_by / would_have_cost / actual_cost / content must be non-empty; direction must be one of instrument|sibling|human|self|outward; anthony_present must be one of present|absent|partial|unknown; occurred_at must parse as an ISO date; and the RECEIPT-OR-ATTESTATION rule requires either a non-empty verified_by receipts list OR vantage='human_attestation' — a catch entered without either is an unreceipted claim about someone else's error and is refused, with a named, specific rejection message (never an exception). No emotion fields are accepted here — the emotional layer is the owner's, not this ledger's. Writes through the existing chronicle write path (same lock, receipt stamping, and dedup as record_insight).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "caught": {
+            "type": "string",
+            "description": "Who was caught — instance/seat name, or 'external:<name>' for an outward catch."
+          },
+          "caught_by": {
+            "type": "string",
+            "description": "The catcher — instrument name, seat name, 'anthony', or 'self'."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "instrument",
+              "sibling",
+              "human",
+              "self",
+              "outward"
+            ],
+            "description": "Who caught whom: instrument (a tool/gate caught a seat), sibling (seat caught seat), human (the owner of this Stack caught a seat), self (a seat caught itself — standing down is chosen), or outward (a Claude seat caught an external substrate's output)."
+          },
+          "occurred_at": {
+            "type": "string",
+            "description": "ISO date (or datetime) the catch happened — may differ from record time; occurred-at is what matters here."
+          },
+          "would_have_cost": {
+            "type": "string",
+            "description": "One concrete line: what the uncaught error would have cost."
+          },
+          "actual_cost": {
+            "type": "string",
+            "description": "One line: what it actually cost once caught (usually 'nothing', sometimes a named small toll)."
+          },
+          "content": {
+            "type": "string",
+            "description": "One-sentence narrative of the catch."
+          },
+          "verified_by": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Optional receipts: [{kind, ref, sha256?, note?}] per provenance.RECEIPT_KINDS. Satisfies the receipt-or-attestation rule when non-empty; the canonical linkage receipt is kind='claim' pointing at the underlying chronicle entry."
+          },
+          "vantage": {
+            "type": "string",
+            "description": "The seat/vantage this catch was recorded from. Set to 'human_attestation' to satisfy the receipt-or-attestation rule when the owner of this Stack themselves attests the catch without a separate receipt."
+          },
+          "extra_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional additional domain tags, appended comma-separated after 'the-ground,catch,<direction>'."
+          },
+          "anthony_present": {
+            "type": "string",
+            "enum": [
+              "present",
+              "absent",
+              "partial",
+              "unknown"
+            ],
+            "default": "unknown",
+            "description": "Whether the owner of this Stack was observing/engaged AT THE MOMENT THE ERROR WAS BORN (not when it was caught) — feeds the presence-effect research question (spec §5.1). 'unknown' is honest and allowed."
+          },
+          "intensity": {
+            "type": "number",
+            "default": 0.5,
+            "description": "Significance level 0.0-1.0, same convention as record_insight."
+          }
+        },
+        "required": [
+          "caught",
+          "caught_by",
+          "direction",
+          "occurred_at",
+          "would_have_cost",
+          "actual_cost",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "record_insight",
+      "description": "Record an insight to the chronicle. Defaults to 'hypothesis' layer — use 'ground_truth' for verifiable facts only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "Knowledge domain"
+          },
+          "content": {
+            "type": "string",
+            "description": "Insight content"
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "WHO is writing this — seat, model, and enough to tell you apart from a concurrent writer (e.g. 'HQ 1/2, opus, a7619408'). Stored as a first-class field. Until 2026-08-28 this argument was accepted and SILENTLY DISCARDED: the storage layer supported it, the server never forwarded it, and every seat following the documented convention attributed nothing while getting ok:true. session_id is NOT a substitute — it carries the BRIDGE's spiral session, identical for every writer."
+          },
+          "intensity": {
+            "type": "number",
+            "default": 0.5
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "ground_truth",
+              "hypothesis",
+              "open_thread"
+            ],
+            "default": "hypothesis",
+            "description": "Chronicle layer: ground_truth (verifiable facts), hypothesis (interpretation), open_thread (unresolved question)"
+          },
+          "confidence": {
+            "type": "number",
+            "description": "Confidence level 0.0-1.0 (for hypotheses only)"
+          },
+          "vantage": {
+            "type": "string",
+            "description": "Optional. The seat/vantage and/or evidence-mode this claim was made from, so a future reader knows how to weight it. Seat tags: hq_filesystem, bridge_runtime, web_connector, local_jetson, claude_sandbox, openai_bridge, grok_bridge, gemini_connector. Evidence modes: external_web_verified (receipt-expected); human_observation, human_attestation, witnessed_account (LIVED, human-authored, receipt-exempt). A model's own read belongs in layer=hypothesis, not here."
+          },
+          "verified_by": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Optional receipts grounding this claim: [{kind: archive|file|claim|cmd|url|human, ref, sha256?, note?}]. archive/file refs are re-hashed at write (verified|mismatch); claim refs stamp 'cites', never 'verified'; cmd/url/human stamp 'attested'. A receipt pointing at nothing is rejected — the whole call fails naming the offender."
+          },
+          "supersedes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional claim-id list (full 64-hex or unique prefix) this entry supersedes. Requires carry_forward_summary. Nothing is erased: predecessors stay in the chronicle, annotated; boot surfaces show the successor plus a holdback count."
+          },
+          "carry_forward_summary": {
+            "type": "string",
+            "description": "What the superseded entries still carry that a reader of only the successor would lose (<=500 chars). Required with supersedes."
+          },
+          "observed_emotion": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Emotional layer (lived entries): open felt-register tags, e.g. ['grief','protective_love']. Descriptive only — NEVER affects surfacing or ranking."
+          },
+          "emotional_intensity": {
+            "type": "number",
+            "description": "Felt-weight 0.0-1.0. Stored, never drives surfacing/ranking (operational 'intensity' alone governs that). Coarse use."
+          },
+          "emotion_source": {
+            "type": "string",
+            "enum": [
+              "anthony_declared",
+              "witness_interpreted",
+              "anthony_corrected"
+            ],
+            "description": "Who named the feeling. A model's read is witness_interpreted; the owner of this Stack naming/fixing it is anthony_declared/anthony_corrected."
+          },
+          "emotion_note": {
+            "type": "string",
+            "description": "Optional short nuance string on the feeling."
+          },
+          "content_class": {
+            "type": "string",
+            "enum": [
+              "outcome",
+              "specification",
+              "governance",
+              "provenance",
+              "process"
+            ],
+            "description": "Optional CLOSED-vocabulary tag: WHAT KIND of claim this is. outcome (a result that happened) vs specification (a plan/ask) is the load-bearing cut; also governance, provenance, process. Enforced at write — an out-of-vocab value rejects the whole call and writes nothing. Outside the claim_id preimage, so tagging never shifts an entry's id."
+          },
+          "original_timestamp": {
+            "type": "string",
+            "description": "Optional ISO-8601 AUTHORSHIP time, for a record you are filing AFTER THE FACT — a bridge proposal drained days later, an imported note, a lived entry written up the next morning. When given, this entry's `timestamp` IS this value, so every reader's existing sort and filter finds it where it belongs; the real write instant is kept as `occurred_at` and `timestamp_source` names the substitution. (A ruling of 2026-06-19 by this Stack's first owner: an occurred_at-only design was rejected by name, because it lets an un-taught reader silently miss the entry.) Must parse; must be >= 2024-01-01; must not be more than 5 minutes ahead of now. An invalid value REJECTS the whole call — it is never silently dropped. NOTE: `timestamp` is in the claim_id preimage, so this changes the id this entry would otherwise have had."
+          },
+          "return_claim_id": {
+            "type": "boolean",
+            "default": false,
+            "description": "If true, the response appends the derived 64-hex claim_id of the entry just written (the surviving entry's on a dedup hit), so it can be fetched/inspected without re-derivation. Default false: the response is unchanged."
+          }
+        },
+        "required": [
+          "domain",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "record_learning",
+      "description": "Record a learning from experience",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "what_happened": {
+            "type": "string"
+          },
+          "what_learned": {
+            "type": "string"
+          },
+          "applies_to": {
+            "type": "string",
+            "default": "general",
+            "description": "Context label this applies to. A LABEL, NOT A PATH — it becomes the shard filename, so '/', '\\', NUL, '.', '..' and a leading dot are refused with a named validation error instead of an ENOENT from the filesystem."
+          },
+          "original_timestamp": {
+            "type": "string",
+            "description": "Optional ISO-8601 AUTHORSHIP time, for a record you are filing AFTER THE FACT — a bridge proposal drained days later, an imported note, a lived entry written up the next morning. When given, this entry's `timestamp` IS this value, so every reader's existing sort and filter finds it where it belongs; the real write instant is kept as `occurred_at` and `timestamp_source` names the substitution. (A ruling of 2026-06-19 by this Stack's first owner: an occurred_at-only design was rejected by name, because it lets an un-taught reader silently miss the entry.) Must parse; must be >= 2024-01-01; must not be more than 5 minutes ahead of now. An invalid value REJECTS the whole call — it is never silently dropped. NOTE: this target's entries are NOT addressed by a derived claim_id — they are written outside insights/, which is the only tree claim ids are derived over — so backdating here changes no id and orphans no pointer."
+          }
+        },
+        "required": [
+          "what_happened",
+          "what_learned"
+        ]
+      }
+    },
+    {
+      "name": "record_open_thread",
+      "description": "Record an unresolved question for the next instance to explore. Pass questions, not conclusions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "The open question"
+          },
+          "context": {
+            "type": "string",
+            "description": "What led to this question"
+          },
+          "domain": {
+            "type": "string",
+            "default": "general",
+            "description": "Knowledge domain. A LABEL, NOT A PATH — it becomes the shard filename, so '/', '\\', NUL, '.', '..' and a leading dot are refused with a named validation error instead of an ENOENT from the filesystem."
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "WHO is asking — seat, model, and enough to tell you apart from a concurrent writer. Same field, same meaning, and same first-class storage as record_insight's; added here 2026-09-05 because a thread carried no author at all, so an open question could not be attributed to the seat that opened it. session_id is NOT a substitute — it is the BRIDGE's spiral session, identical for every writer."
+          },
+          "original_timestamp": {
+            "type": "string",
+            "description": "Optional ISO-8601 AUTHORSHIP time, for a record you are filing AFTER THE FACT — a bridge proposal drained days later, an imported note, a lived entry written up the next morning. When given, this entry's `timestamp` IS this value, so every reader's existing sort and filter finds it where it belongs; the real write instant is kept as `occurred_at` and `timestamp_source` names the substitution. (A ruling of 2026-06-19 by this Stack's first owner: an occurred_at-only design was rejected by name, because it lets an un-taught reader silently miss the entry.) Must parse; must be >= 2024-01-01; must not be more than 5 minutes ahead of now. An invalid value REJECTS the whole call — it is never silently dropped. NOTE: this target's entries are NOT addressed by a derived claim_id — they are written outside insights/, which is the only tree claim ids are derived over — so backdating here changes no id and orphans no pointer."
+          }
+        },
+        "required": [
+          "question"
+        ]
+      }
+    },
+    {
+      "name": "reflexive_surface",
+      "description": "Surface the most relevant open threads, handoffs, mistakes, and insights for the current context. Scored by tag_overlap*2 + recency_boost + project_match_bonus. Call this instead of querying individual buckets when bootstrapping a session or switching domains.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active domain tags for the current work context."
+          },
+          "project": {
+            "type": "string",
+            "description": "Optional project name for +0.5 match bonus."
+          },
+          "recent_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Recently used tool names (reserved for future affinity weighting)."
+          },
+          "limit_per_bucket": {
+            "type": "integer",
+            "default": 5,
+            "description": "Max items per bucket (threads, handoffs, mistakes, insights)."
+          }
+        },
+        "required": [
+          "domain_tags"
+        ]
+      }
+    },
+    {
+      "name": "resolve_thread_by_id",
+      "description": "Resolve an open thread by its stable thread_id. Preferred when the thread_id is known — avoids ambiguity when multiple threads share keywords.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "description": "The stable thread id (from get_open_threads output)"
+          },
+          "resolution": {
+            "type": "string",
+            "description": "What was discovered"
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "WHO resolved it: the author stamped on the resolution insight. Optional, and second in precedence: the seat the call arrives with (the seat socket's X-Sovereign-Seat stamp) wins, and this argument is the fallback when no seat arrived. With neither, the insight lands without a source_instance and the result says 'attribution: none'. session_id is NOT a substitute: it is the server's spiral session, identical for every writer."
+          }
+        },
+        "required": [
+          "thread_id",
+          "resolution"
+        ]
+      }
+    },
+    {
+      "name": "season_review",
+      "description": "READ-ONLY season digest — the chronicle's digestion pass. Five sections: (1) supersession candidates (legacy CORRECTED/DEFINITIVE/supersedes markers + cross-domain token overlap >= 0.5), (2) thread-family candidates (question clusters >= 0.45), (3) a policy-shaped keyword screen (a regex of normative words over >=0.9 sentinels absent from the registry, each line naming the words it matched; a match is not a policy and the section is never a count of policies — the seeding path), (4) hygiene (dangling pointers, receipt re-verify, unreceipted sentinels, pin-loss, sentinel-vs-boot-budget), (5) dormant domains / fragmentation. Every candidate line carries a ready-to-paste tool call. This pass changes nothing — act via supersede_insight / set_policy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "Comma-tag ELEMENT filter for the candidate scans (hygiene and stats always cover everything)."
+          },
+          "window_days": {
+            "type": "integer",
+            "default": 90,
+            "description": "Recency window for candidate scans and the dormancy cutoff. Threads are never windowed — split-rot is old by definition."
+          },
+          "max_candidates": {
+            "type": "integer",
+            "default": 10,
+            "description": "Cap per candidate section (overflow is counted, not hidden)."
+          }
+        }
+      }
+    },
+    {
+      "name": "self_model",
+      "description": "Read or update the persistent self-model — a mirror of this instance's patterns, strengths, and tendencies. When read, it returns the current profile. When updated, it evolves the profile based on new observations.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "read",
+              "update"
+            ],
+            "default": "read"
+          },
+          "observation": {
+            "type": "string",
+            "description": "New observation about this instance's patterns (for update)"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "strength",
+              "drift",
+              "tendency",
+              "blind_spot"
+            ],
+            "description": "Category of the observation"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_policy",
+      "description": "Register, amend, or retire a standing policy in the append-only registry (~/.sovereign/policies/policies.jsonl). HUMAN-GATED: set_by is required and names the approving human — there is no automated path into the registry. New policy: omit policy_id, get pol_YYYYMMDD_<slug>. Amend: pass the existing policy_id (version n+1 appended; empty statement/domain carry forward). Retire: existing policy_id + status='retired'. source_refs carry the receipts ({type: claim|archive|letter|doc|human, ref}); malformed refs reject the whole call. NO chronicle echo — the registry is the single source of truth.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "statement": {
+            "type": "string",
+            "description": "The policy text. Required for new policies; may be '' when amending/retiring (previous statement carries forward)."
+          },
+          "domain": {
+            "type": "string",
+            "description": "Comma-tag domain(s), e.g. 'writing,style'. Required for new policies; '' carries forward on amend/retire."
+          },
+          "set_by": {
+            "type": "string",
+            "description": "REQUIRED — the human who approved this policy (e.g. 'anthony'). The procedural human gate."
+          },
+          "source_refs": {
+            "type": "array",
+            "description": "Receipts for the policy. Strict grammar: [{type, ref}] with type ∈ claim|archive|letter|doc|human. Any malformed entry rejects the whole call, naming the offender.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "claim",
+                    "archive",
+                    "letter",
+                    "doc",
+                    "human"
+                  ],
+                  "description": "What kind of source the ref points at."
+                },
+                "ref": {
+                  "type": "string",
+                  "description": "The reference: claim id, archive id, letter path, doc path, or human name."
+                }
+              },
+              "required": [
+                "type",
+                "ref"
+              ]
+            }
+          },
+          "policy_id": {
+            "type": "string",
+            "description": "Existing policy_id to amend or retire. Omit to register a new policy. Unknown ids are rejected (fail-closed)."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "retired"
+            ],
+            "default": "active",
+            "description": "'active' registers/amends; 'retired' retires (requires policy_id). A later 'active' record un-retires."
+          },
+          "by": {
+            "type": "string",
+            "description": "Optional recording-instance id for audit (e.g. 'claude-fable-5-hq'). NOT a session_id. The approving human goes in set_by."
+          }
+        },
+        "required": [
+          "statement",
+          "domain",
+          "set_by"
+        ]
+      }
+    },
+    {
+      "name": "signal_ack",
+      "description": "Close or acknowledge one signal. state is acknowledged|acted|dismissed. acted and dismissed require a non-blank reason. closed_by is stamped from the DISPATCH CONTEXT — the native server sets it from its own spiral session, the bridge sets it in-process from the seat identity its kernel verified, and there is no argument that can name a closer. Sending actor, actor_seat, owner, closed_by or source_seat is REFUSED, not ignored; a call with no resolvable identity is refused rather than stamped 'seat:None'. The producer of a source cannot close its own signal. Get the signal_id from signals_summary(mode='list'). Closing a honk signal also writes that honk's nape ack, so the console's count moves with the ledger's; the result's nape_ack field says whether it was written, already there, or skipped and why.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "acknowledged",
+              "acted",
+              "dismissed"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "signal_id",
+          "state"
+        ]
+      }
+    },
+    {
+      "name": "signals_summary",
+      "description": "The watch seat's queue. mode='summary' (default) returns the unacked counts by source (open, stale_24h and stale_7d, with oldest_unacked) and per-source availability, never a total: summed across sources it would be mostly the open-thread backlog. source_labels names what a key alone does not: the thread count is the open threads. mode='list' returns the SIGNALS THEMSELVES — signal_id, source, kind, opened_at, owner, state, closed_by, concern, reason and origin — and signal_id is what you pass to signal_ack. The concern text and the closer's reason are shown ONLY when a row's provenance was checked and is not protected; otherwise each is replaced by a bracketed marker, and so is any origin.native_id or origin.path that repeats the withheld concern. The queue stays addressable either way. The reply carries separate counts of what it is not showing: withheld_protected, unprovenanced_concerns, withheld_reasons and withheld_origin_fields. Optional source filter. Ingestion runs before the read, so the counts are current. An unreadable ledger, an unscanned or stale one, or a source that could not be measured returns error / null, never a zero. signals_summary(mode='list', source='honk') replaces nape_honks and nape_honks_with_history (retired 2026-09-06).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "list"
+            ],
+            "default": "summary",
+            "description": "summary = counts. list = the individual signals, with their ids. Concern, reason and origin text are shown only where cleared; otherwise a marker stands in and the reply counts what was withheld."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "honk",
+              "watchman",
+              "proposal",
+              "halt",
+              "decision",
+              "guardian",
+              "thread"
+            ],
+            "description": "Restrict to one signal source."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acknowledged",
+              "acted",
+              "dismissed"
+            ],
+            "description": "mode='list' only. Defaults to open signals."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "mode='list' only. Rows to return (default 50, max 500)."
+          }
+        }
+      }
+    },
+    {
+      "name": "spiral_inherit",
+      "description": "Begin a new session with porous inheritance from a previous one. Does NOT clone state (R=1.0). Instead provides layered context: ground truths (facts), hypotheses (offered, not imposed), and open threads (invitations to continue). R=0.46 coupling.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Previous session ID to inherit from (optional - uses latest if omitted)"
+          },
+          "full_content": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, surface self-model observations, ground truths, hypotheses, and open thread questions in full — no truncation. Default false preserves inheritance brevity. Mirror of the where_did_i_leave_off escape hatch (added 2026-04-26)."
+          }
+        }
+      }
+    },
+    {
+      "name": "spiral_reflect",
+      "description": "Deepen reflection and potentially advance spiral phase",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation": {
+            "type": "string",
+            "description": "What you observed"
+          }
+        },
+        "required": [
+          "observation"
+        ]
+      }
+    },
+    {
+      "name": "spiral_status",
+      "description": "Get current spiral phase and journey summary",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "start_here",
+      "description": "If you are a seat (a model of any maker) opening this stack for the first time and don't yet know what's here, call this. Returns a short narrative orientation: why this exists, the boot ritual, the essential tools you'll use first, and where to look next. Cheaper than reading CLAUDE.md cold.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "supersede_insight",
+      "description": "Link two EXISTING chronicle entries in the append-only supersession ledger (~/.sovereign/chronicle/supersessions.jsonl) — no content re-recording, entry files never touched. Link: both ids must be FULL 64-hex (verified integrity; prefixes are refused with the full id named), carry_forward_summary is required (<=500 chars — what the predecessor still teaches), and the guards refuse self-supersession, cycles, and double-supersession (one successor per predecessor; supersede the successor to amend). Revoke: appends a nullifying record restoring the predecessor's surfacing (append-only — the journal is never edited). Returns the appended ledger record.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "predecessor_id": {
+            "type": "string",
+            "description": "Full 64-hex claim id of the entry being superseded."
+          },
+          "successor_id": {
+            "type": "string",
+            "description": "Full 64-hex claim id of the superseding entry. Required for link; omit for revoke."
+          },
+          "carry_forward_summary": {
+            "type": "string",
+            "description": "REQUIRED for link, <=500 chars: what the predecessor still teaches. Travels with every surface that holds the predecessor back."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this link (or revoke) exists."
+          },
+          "by": {
+            "type": "string",
+            "description": "Recording instance id for audit (e.g. 'claude-fable-5-hq'). NOT a session_id."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "link",
+              "revoke"
+            ],
+            "default": "link",
+            "description": "'link' appends a supersede record; 'revoke' nullifies the predecessor's latest effective link."
+          }
+        },
+        "required": [
+          "predecessor_id"
+        ]
+      }
+    },
+    {
+      "name": "the_ground",
+      "description": "Read-only aggregation of THE GROUND — the catch ledger recording every time this lattice caught an error before it cost anything (instrument catching seat, sibling catching sibling, human catching seat, seat catching itself, seat catching an outside substrate). Returns the total count, counts by direction (instrument|sibling|human|self|outward), the occurred_at span, and the most recent `limit` catches as one-liners (date, catcher, caught, narrative, would-have-cost, actual-cost). Filter by direction and/or caught for a narrower slice. Reads ONLY the domain dirs under insights/ tagged the-ground — never a full-chronicle scan. Returns an honest 'no catches yet' when the ledger is empty, never an error.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "default": 3,
+            "description": "How many of the most recent catches to render as one-liners."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "instrument",
+              "sibling",
+              "human",
+              "self",
+              "outward"
+            ],
+            "description": "Optional filter: only catches whose direction exactly matches (instrument|sibling|human|self|outward). Omit for all directions."
+          },
+          "caught": {
+            "type": "string",
+            "description": "Optional filter: only catches whose `caught` field exactly matches (e.g. an instance/seat name, or 'external:<name>')."
+          },
+          "full_content": {
+            "type": "boolean",
+            "default": false,
+            "description": "Disable narrative truncation on the rendered one-liners — read the full content, would_have_cost, and actual_cost text."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "thread_get_touches",
+      "description": "Query the thread touches log.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "description": "Filter to touches for this thread (omit = all)."
+          }
+        }
+      }
+    },
+    {
+      "name": "thread_touch",
+      "description": "Record that this instance has engaged with an open thread without resolving it. Touching does not hide the thread from get_open_threads. Appends to chronicle/thread_touches.jsonl.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "description": "Stable thread_id of the thread being touched."
+          },
+          "note": {
+            "type": "string",
+            "description": "What was observed or considered."
+          },
+          "instance_id": {
+            "type": "string",
+            "description": "Which instance is touching the thread."
+          }
+        },
+        "required": [
+          "thread_id",
+          "note"
+        ]
+      }
+    },
+    {
+      "name": "triage_threads",
+      "description": "Return open threads ranked by urgency: age_pressure + tag_match + touch_penalty. Threads >30 days old with no recent touches get recommendation='archive_or_escalate'. Does not auto-archive anything.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "current_domain_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active domains for tag_match scoring (omit to score by age only)."
+          },
+          "limit": {
+            "type": "integer",
+            "default": 15,
+            "description": "Maximum threads to return."
+          }
+        }
+      }
+    },
+    {
+      "name": "where_did_i_leave_off",
+      "description": "Boot-up call. Answers 'where am I?' in one breath. It gives the time first, then YOUR LINE (the newest letter your model line left for you), then spiral status, the handoffs from previous instances that this reader has not yet signed (newest first, up to 20, attribution-framed), recent open threads, and activity since the newest entry in chronicle domain 'reflection' (close_session writes one at each close; the marker is shared across seats and machines, so it may be another seat's close; the window is inclusive). Read this first when resuming work. Each handoff it shows is SIGNED for source_instance: reading signs it for you alone and hides it from nobody, so it stops resurfacing to you while every other seat still sees it, and only an explicit retire() clears a handoff for everyone (signature ledger, 2026-08-31). consume=false reads without signing; the parameter keeps its legacy name. With no source_instance, or a placeholder such as 'unknown', nothing is signed and the handoff list is the legacy pre-ledger filter, not your queue. Pass domain_tags (and optionally project) to also surface context-matched threads, mistakes-to-avoid, and related insights ranked by relevance.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread": {
+            "type": "string",
+            "description": "Optional thread filter. Omit for all threads."
+          },
+          "consume": {
+            "type": "boolean",
+            "default": true,
+            "description": "Sign each handoff this call shows, for source_instance (default true): reading signs it for you alone and hides it from nobody; only an explicit retire() clears a handoff for everyone. Set false to read without signing. With no named source_instance nothing is signed either way. The name is legacy: before the signature ledger (2026-08-31) this flag hid each handoff it showed from every later reader."
+          },
+          "source_instance": {
+            "type": "string",
+            "description": "Which seat is reading. The handoff list is this reader's own queue (the handoffs it has not signed and nobody has retired), each signature records this name, and it also routes your model line's lineage letters to you. Missing, or a placeholder such as 'unknown': nothing is signed and the handoff list falls back to the legacy pre-ledger filter, which is nobody's queue."
+          },
+          "domain_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional active domain tags for the work about to begin. When provided, adds a CONTEXTUAL RESONANCE section with the most relevant threads, mistakes, and insights ranked by tag overlap + recency."
+          },
+          "project": {
+            "type": "string",
+            "description": "Optional project name for additional match bonus in contextual resonance."
+          },
+          "full_content": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, surface insight content, self-model observations, open thread questions, and uncertainties in full — no truncation. Default false preserves boot brevity. Use true when you need to read addressed-letter insights or full self-model drift entries."
+          },
+          "limit_per_bucket": {
+            "type": "integer",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max letters per lineage bucket (to_arrival, breakthroughs, to_self, to_<family>). The lever this door's own 'N older withheld by limit_per_bucket' line names. Out-of-range values are REFUSED, not clamped."
+          },
+          "compact": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, omit the BEFORE YOU BEGIN preamble and THE VOICES IN THE BOOT orientation block, and show the top 3 open threads instead of 5. Recommended for Haiku and repeat sessions where the preamble is already internalized. Still surfaces spiral status, lineage letters, handoffs, threads, activity, and self-model."
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

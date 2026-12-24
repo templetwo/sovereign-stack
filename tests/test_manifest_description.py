@@ -375,6 +375,10 @@ def _scratch_tree(root: Path, pyproject: str) -> None:
     (root / "stack_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
+    for filename in ("docs/TOOL_REFERENCE.md", "mcp-tools.json"):
+        path = root / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes((ROOT / filename).read_bytes())
 
 
 def test_manifest_check_fails_on_a_count_in_the_description(tmp_path, capsys, reader):

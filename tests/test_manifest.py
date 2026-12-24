@@ -9,6 +9,7 @@ that asserts nothing must not pass by having nothing to say.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,11 @@ class TestBuildManifest:
         monkeypatch.setattr(srv, "list_tools", _none)
         with pytest.raises(mf.ManifestError):
             mf.live_tool_names()
+
+    def test_duplicate_names_cannot_inflate_the_count(self, monkeypatch):
+        monkeypatch.setattr(mf, "live_tool_names", lambda: ["alpha", "alpha"])
+        with pytest.raises(mf.ManifestError, match="duplicate"):
+            mf.build_manifest(repo_root=ROOT)
 
 
 class TestDriftCheckCanFail:
@@ -114,10 +120,51 @@ class TestRepositoryIsCurrent:
         assert mf.check_docs_against_manifest(m, readme, pyproject) == []
 
     def test_committed_manifest_matches_the_registry(self):
-        import json
-
         m = mf.build_manifest(repo_root=ROOT)
         committed = json.loads((ROOT / "stack_manifest.json").read_text(encoding="utf-8"))
         assert committed["tools"] == m["tools"]
         assert committed["tools_count"] == m["tools_count"]
         assert committed["version"] == m["version"]
+
+
+def test_public_reference_matches_registry_without_owner_settings(monkeypatch, tmp_path):
+    from mcp.types import ListToolsResult
+
+    (tmp_path / "owner.json").write_text('{"name": "Private File Owner"}', encoding="utf-8")
+    monkeypatch.setenv("SOVEREIGN_ROOT", str(tmp_path))
+    monkeypatch.setenv("SOVEREIGN_OWNER_NAME", "Private Env Owner")
+    public = mf.public_tools()
+    exported = (ROOT / "mcp-tools.json").read_text(encoding="utf-8")
+    assert "Private Env Owner" not in exported and "Private File Owner" not in exported
+    parsed = ListToolsResult.model_validate_json(exported)
+    assert [t.name for t in parsed.tools] == sorted(mf.live_tool_names())
+    for filename, expected in mf.render_reference(public).items():
+        assert (ROOT / filename).read_text(encoding="utf-8") == expected
+
+
+def test_reference_check_rejects_changed_schema_and_missing_guide(tmp_path, monkeypatch, capsys):
+    tools = [
+        {
+            "name": "alpha",
+            "inputSchema": {"type": "object", "properties": {"note": {"type": "string"}}},
+        }
+    ]
+    monkeypatch.setattr(mf, "public_tools", lambda: tools)
+    monkeypatch.setattr(mf, "live_tool_names", lambda: ["alpha"])
+    (tmp_path / "pyproject.toml").write_text("[project]\n" + PYPROJECT, encoding="utf-8")
+    (tmp_path / "README.md").write_text(_readme(), encoding="utf-8")
+    assert mf._main(["--write"], root=tmp_path) == 0
+    assert mf._main(["--check"], root=tmp_path) == 0
+
+    # Same name, same count, different input contract.
+    tools[0]["inputSchema"]["properties"]["note"]["type"] = "number"
+    assert mf._main(["--check"], root=tmp_path) == 1
+    assert "mcp-tools.json is missing or stale" in capsys.readouterr().out
+    assert mf._main(["--write"], root=tmp_path) == 0
+    (tmp_path / "docs/TOOL_REFERENCE.md").unlink()
+    assert mf._main(["--check"], root=tmp_path) == 1
+    assert "docs/TOOL_REFERENCE.md is missing or stale" in capsys.readouterr().out
+
+    tools[0]["name"] = "beta"
+    with pytest.raises(mf.ManifestError, match="differ"):
+        mf._main(["--write"], root=tmp_path)
